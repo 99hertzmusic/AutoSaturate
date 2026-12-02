@@ -28,7 +28,7 @@ jobs:
         run: |
           $cm = Get-Content CMakeLists.txt -Raw
           $ver = [regex]::Match($cm, 'project\(\s*\w+\s+VERSION\s+([0-9.]+)').Groups[1].Value
-          $prod = [regex]::Match($cm, 'PRODUCT_NAME\s+"([^"]+)"').Groups[1].Value
+          $prod = ([regex]::Matches($cm, 'PRODUCT_NAME\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notmatch '(Bench|Test)$' } | Select-Object -First 1)
           if (-not $ver -or -not $prod) { throw "Could not read version/product name" }
           "VERSION=$ver" >> $env:GITHUB_ENV
           "PRODUCT=$prod" >> $env:GITHUB_ENV
