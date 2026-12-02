@@ -531,7 +531,10 @@ static void autoTests (const juce::File& srcDir)
         srcs.push_back ({ "synth drums", drumsSynth (8), -1 });
         srcs.push_back ({ "synth bass", bassSynth (8), -1 });
         srcs.push_back ({ "synth sub", bassSynth (8, 45.0), -1 });
-        srcs.push_back ({ "synth mix", mixOf ({ &d, &b, &pd }), -1 });
+        // The summed stand-in peaks near +3 dBFS; the output ceiling (never past 0 dBFS) would take ~3 dB of crest off it
+        // on every tone, even dry. Bring it to -1 dBFS peak like the real benchmark WAVs, so this measures the saturation.
+        { auto sm = mixOf ({ &d, &b, &pd }); const float pk = sm.getMagnitude (0, sm.getNumSamples());
+          srcs.push_back ({ "synth mix", scaled (sm, pk > 0.0f ? std::pow (10.0f, -1.0f / 20.0f) / pk : 1.0f), -1 }); }
         std::printf ("  (AUTOSAT_SOURCES not set: synthetic stand-ins)\n");
     }
     std::printf ("  %-16s %-12s %-11s %8s %8s %8s %9s %8s\n", "source", "found", "tone", "drive", "added", "ceiling", "crest -", "ceiling");
