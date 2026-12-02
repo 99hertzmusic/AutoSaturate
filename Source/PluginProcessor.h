@@ -137,7 +137,7 @@ private:
     bool  glideInit = false;
     float matchCur = 0.0f;
     double pDry = 0.0, pOut = 0.0; float estSeconds = 0.0f; float matchCoef = 0.999f;
-    asat::Biquad kDry[2], kOut[2];
+    asat::Biquad kDry[2], kOut[2], kDryHp[2], kOutHp[2];
     float engage = 0.0f, engageStep = 0.001f;
     float switchGain = 1.0f, switchStep = 0.001f; bool switching = false;
     float origFade = 0.0f, mixCur = 1.0f;

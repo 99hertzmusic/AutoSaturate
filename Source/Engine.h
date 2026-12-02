@@ -18,10 +18,11 @@ inline const char* toneName (int t)
     return n[t >= 0 && t < numTones ? t : 0];
 }
 
-// AUTO oversampling: what each tone needs at 44.1 / 48 kHz (halved at 88.2 / 96k, none above).
-inline int autoOversampling (int tone, double fs)
+// AUTO oversampling: what each tone needs at 44.1 / 48 kHz (halved at 88.2 / 96k, none above). CLIP and the analog
+// tape (hysteresis + record pre-emphasis spread a lot of high harmonics) need 4x to keep aliasing under -50 dB.
+inline int autoOversampling (int tone, double fs, bool analog = false)
 {
-    const int base = tone == clip ? 4 : 2;
+    const int base = (tone == clip || (tone == tape && analog)) ? 4 : 2;
     if (fs > 100000.0) return 1;
     if (fs > 50000.0) return std::max (1, base / 2);
     return base;

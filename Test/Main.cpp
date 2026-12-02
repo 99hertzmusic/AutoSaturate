@@ -414,6 +414,13 @@ static void aliasingAndLatencyTests()
         return 10 * std::log10 (al / (h1 + 1e-30) + 1e-20);
     };
     const double off = aliasDb (1), x2 = aliasDb (2), x4 = aliasDb (3);
+    {
+        // analog TAPE on AUTO (4x): the hysteresis spreads the most harmonics
+        auto p = makeProc (hz::LicenceInfo::pro);
+        setParam (*p, "tone", (float) asat::tape); setParam (*p, "analog", 1.0f);
+        setParam (*p, "driveAuto", 0.0f); setParam (*p, "drive", 0.0f); setParam (*p, "match", 0.0f);
+        check (p->resolve().os == 4, "AUTO oversampling runs analog TAPE at 4x");
+    }
     std::printf ("  aliasing vs fundamental: off %.1f dB, 2x %.1f dB, 4x %.1f dB\n", off, x2, x4);
     check (x4 < off - 20.0, "4x oversampling cuts aliasing by more than 20 dB (" + f1 (off - x4) + " dB)");
     check (x4 < -60.0, "4x: aliasing under -60 dB (" + f1 (x4) + ")");
@@ -786,6 +793,30 @@ int main (int argc, char** argv)
     const juce::String mode = argc > 1 ? juce::String (argv[1]) : juce::String();
     const juce::File srcDir (hztest::env ("AUTOSAT_SOURCES").isNotEmpty() ? hztest::env ("AUTOSAT_SOURCES") : juce::String ("/nonexistent"));
     if (mode == "ui" && argc > 2) { const juce::File d { juce::String (argv[2]) }; d.createDirectory(); snapshots (d, srcDir); return 0; }
+    if (mode == "hostsim" && argc > 4)
+    {
+        // Like a host / pedalboard: the real background worker, big blocks faster than real time, then a measured pass.
+        auto src = readWav (juce::File (juce::String::fromUTF8 (argv[2])), 10.0);
+        for (int sync = 0; sync < 2; ++sync)
+        {
+            auto p = std::make_unique<APP>();
+            p->licenceWatcher.reset(); setLicence (*p, hz::LicenceInfo::pro);
+            if (sync) p->manualWorker = true;
+            const int bs = 11025;
+            p->setRateAndBufferSizeDetails (SR, bs); p->prepareToPlay (SR, bs);
+            setParam (*p, "tone", (float) juce::String (argv[3]).getIntValue()); setParam (*p, "analog", (float) juce::String (argv[4]).getIntValue());
+            const int len = src.getNumSamples();
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                auto y = run (*p, src, len, bs, sync == 1);
+                if (! sync) juce::Thread::sleep (pass == 0 ? 2000 : 1000);
+                const auto L = p->getLearned();
+                std::printf ("  %s pass %d: learned %s drive %+.1f ref %.1f fromFollow %d  base now %+.1f  added %.1f\n", sync ? "sync " : "async", pass,
+                             asat::sourceName (L.source), L.driveDb, L.refDb, (int) L.fromFollow, p->currentBaseDriveDb(), addedByCoherence (looped (src, len), y, (int) (0.5 * SR), len));
+            }
+        }
+        return 0;
+    }
     if (mode == "licstatus")
     {
         const auto i = hz::Licence (asat::licenceProduct).check();

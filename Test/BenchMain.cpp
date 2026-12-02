@@ -69,7 +69,7 @@ int main (int argc, char** argv)
             for (int an = 0; an < 2; ++an)
                 for (int t = 0; t < numTones; ++t)
                 {
-                    SolveRequest r; r.tone = t; r.analog = an; r.amount = defaultAmount / 100.0f; r.os = autoOversampling (t, fs);
+                    SolveRequest r; r.tone = t; r.analog = an; r.amount = defaultAmount / 100.0f; r.os = autoOversampling (t, fs, an);
                     const double t0 = juce::Time::getMillisecondCounterHiRes();
                     auto L = solve (cap, 2, fs, r);
                     const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
@@ -193,7 +193,7 @@ int main (int argc, char** argv)
                 std::printf ("%-11s %s %4.0f Hz:", toneName (t), an ? "ANALOG" : "static", f0);
                 for (float lvl : { -24.0f, -12.0f, -6.0f, 0.0f, 6.0f })
                 {
-                    Engine::Settings s; s.tone = t; s.analog = an; s.follow = false; s.driveDb = lvl; s.os = autoOversampling (t, fs); s.drift = s.noise = false;
+                    Engine::Settings s; s.tone = t; s.analog = an; s.follow = false; s.driveDb = lvl; s.os = autoOversampling (t, fs, an); s.drift = s.noise = false;
                     const size_t n = (size_t) (0.6 * fs), skip = (size_t) (0.3 * fs);
                     std::vector<float> x (n);
                     for (size_t i = 0; i < n; ++i) x[i] = 0.5f * (float) std::sin (2 * kPi * f0 * (double) i / fs);

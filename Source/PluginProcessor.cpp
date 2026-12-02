@@ -108,7 +108,7 @@ AutoSaturateAudioProcessor::Effective AutoSaturateAudioProcessor::resolve (bool 
     e.flutter     = (up || ! upgradeFlutter) && pFlutter->load() > 0.5f && e.tone == asat::tape && e.analog;
     e.original    = pOriginal->load() > 0.5f;
     e.osChoice    = juce::jlimit (0, 3, (int) pOs->load());
-    e.os          = e.osChoice == 0 ? asat::autoOversampling (e.tone, sr) : e.osChoice == 1 ? 1 : e.osChoice == 2 ? 2 : 4;
+    e.os          = e.osChoice == 0 ? asat::autoOversampling (e.tone, sr, e.analog) : e.osChoice == 1 ? 1 : e.osChoice == 2 ? 2 : 4;
     return e;
 }
 
@@ -145,8 +145,10 @@ void AutoSaturateAudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     dryBuf.setSize (2, maxBlock, false, false, true);
     for (int c = 0; c < 2; ++c)
     {
-        kDry[c] = asat::Biquad::highShelf (sr, 1681.0, 4.0, 0.71);
+        kDry[c] = asat::Biquad::highShelf (sr, 1681.0, 4.0, 0.71);   // BS.1770 K-weighting: shelf + RLB high-pass
         kOut[c] = kDry[c];
+        kDryHp[c] = asat::Biquad::highPass (sr, 38.0, 0.5);
+        kOutHp[c] = kDryHp[c];
     }
     matchCoef = (float) std::exp (-1.0 / (3.0 * sr));
     engageStep = (float) (1.0 / (1.0 * sr));
@@ -162,7 +164,7 @@ void AutoSaturateAudioProcessor::reset()
 {
     engine.reset();
     for (auto& d : dryDelay) d.reset();
-    for (int c = 0; c < 2; ++c) { kDry[c].reset(); kOut[c].reset(); }
+    for (int c = 0; c < 2; ++c) { kDry[c].reset(); kOut[c].reset(); kDryHp[c].reset(); kOutHp[c].reset(); }
     pDry = pOut = 0.0; estSeconds = 0.0f;
     glideInit = false;
     engage = L.valid ? 1.0f : 0.0f;
@@ -434,7 +436,7 @@ void AutoSaturateAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             const float dry = dryBuf.getSample (c, i);
             float y = dry + (io[c][i] - dry) * wAmt;
             // live loudness estimate (K-weighted-ish, 3 s) before the match gain
-            const float a = kDry[c].process (dry), b = kOut[c].process (y);
+            const float a = kDryHp[c].process (kDry[c].process (dry)), b = kOutHp[c].process (kOut[c].process (y));
             kd += (double) a * a; ko += (double) b * b;
             y *= 1.0f + (mG - 1.0f) * wAmt;           // match only scales what the wet part changed
             y = y + (dry - y) * origFade;

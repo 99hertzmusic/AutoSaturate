@@ -1016,7 +1016,8 @@ juce::PopupMenu AutoSaturateAudioProcessorEditor::buildOversamplingMenu()
     juce::PopupMenu m;
     m.setLookAndFeel (&getLookAndFeel());
     const int cur = juce::roundToInt (proc.apvts.getRawParameterValue ("oversampling")->load());
-    const int autoOs = asat::autoOversampling (proc.resolve().tone, proc.getRate());
+    const auto eff = proc.resolve();
+    const int autoOs = asat::autoOversampling (eff.tone, proc.getRate(), eff.analog);
     m.addSectionHeader ("OVERSAMPLING");
     m.addItem (1, "AUTO (" + (autoOs == 1 ? juce::String ("OFF") : juce::String (autoOs) + "x") + " FOR THIS TONE)", true, cur == 0);
     m.addItem (2, "OFF (LIGHTEST ON CPU)", true, cur == 1);
