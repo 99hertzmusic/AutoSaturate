@@ -374,7 +374,7 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
     L.crestLossDb = cl;
     L.driveDb = drive;
     L.matchDb = juce::jlimit (-24.0f, 24.0f, (float) (kWeightedDb (m, fs, settle) - kWeightedDb (y, fs, settle)));
-    probeHarmonics (fs, s, L.source, L.refDb, L.harmonics);
+    probeHarmonics (fs, s, L.source, juce::jmax (L.refDb, L.f.peakDb - 1.0f), L.harmonics);   // the bars show the loudest moments
     L.valid = true;
     return L;
 }

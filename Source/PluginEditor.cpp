@@ -636,14 +636,18 @@ void SatDisplay::tick()
     const int N = 1 << 11, S = AutoSaturateAudioProcessor::scopeSize;
     const int w = proc.scopeWrite.load();
     std::fill (bufIn.begin(), bufIn.end(), 0.0f); std::fill (bufOut.begin(), bufOut.end(), 0.0f); std::fill (bufAdd.begin(), bufAdd.end(), 0.0f);
+    double ao = 0.0, aa = 0.0;
     for (int i = 0; i < N; ++i)
     {
         const int idx = (w - N + i + S * 2) % S;
         const float a = proc.scopeIn[(size_t) idx].load (std::memory_order_relaxed), o = proc.scopeOut[(size_t) idx].load (std::memory_order_relaxed);
         bufIn[(size_t) i]  = a * win[(size_t) i];
         bufOut[(size_t) i] = o * win[(size_t) i];
-        bufAdd[(size_t) i] = (o - a) * win[(size_t) i];   // dry and out are lined up: the difference is what AutoSaturate adds
+        ao += (double) a * o; aa += (double) a * a;
     }
+    // dry and out are lined up: out minus (the input at the same level) is what AutoSaturate adds, not MATCH's level trim
+    const float gfit = aa > 1.0e-12 ? (float) (ao / aa) : 1.0f;
+    for (int i = 0; i < N; ++i) bufAdd[(size_t) i] = bufOut[(size_t) i] - gfit * bufIn[(size_t) i];
     fft.performFrequencyOnlyForwardTransform (bufIn.data());
     fft.performFrequencyOnlyForwardTransform (bufOut.data());
     fft.performFrequencyOnlyForwardTransform (bufAdd.data());
@@ -670,7 +674,12 @@ void SatDisplay::tick()
     {
         float t = -90.0f;
         if (playing && learned.valid)
-            t = juce::jlimit (-90.0f, 0.0f, learned.harmonics[h] + (float) (h - 1) * juce::jlimit (-12.0f, 12.0f, driveNow - learned.driveDb) * 0.5f);
+        {
+            // the bars were measured at the loudest moments, where the circuit got driveDb + refDb - probe level
+            const float probeDb = juce::jmax (learned.refDb, learned.f.peakDb - 1.0f);
+            const float driveAtProbe = learned.driveDb + juce::jlimit (-40.0f, 3.0f, learned.refDb - probeDb);
+            t = juce::jlimit (-90.0f, 0.0f, learned.harmonics[h] + (float) (h - 1) * juce::jlimit (-12.0f, 12.0f, driveNow - driveAtProbe) * 0.5f);
+        }
         harm[(size_t) h] += (t > harm[(size_t) h] ? 0.35f : 0.08f) * (t - harm[(size_t) h]);
     }
     // circuit glow: how much it's adding (AUTO target / achieved), only while sound plays
