@@ -2,6 +2,8 @@ name: Windows VST3 installer
 
 on:
   workflow_dispatch:
+  push:
+    branches: [master]
 
 permissions:
   contents: read
