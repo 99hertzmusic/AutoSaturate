@@ -30,3 +30,4 @@ keys*.txt
 *.user
 installer/windows_ci.nsi
 windows_ci.nsi
+__pycache__/
