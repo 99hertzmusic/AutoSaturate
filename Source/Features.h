@@ -49,6 +49,10 @@ inline constexpr Target defaultTarget[numSources] = {
 inline constexpr float ceilingAddedDb[numSources] = { -31.0f, -32.0f, -32.0f, -36.0f, -32.0f, -35.0f, -34.0f, -32.0f };
 inline constexpr float ceilingCrestDb[numSources] = { 1.5f, 1.5f, 1.4f, 0.8f, 1.4f, 1.3f, 1.0f, 1.4f };
 
+// Per tone: tape adds its harmonics more gently than the measure suggests (hysteresis, soft knee), so it aims a little
+// higher to be heard at the same AMOUNT. The ceilings above still apply (the tests check every tone).
+inline constexpr float toneTargetOffsetDb[numTones] = { 3.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+
 // AMOUNT (0..1) -> target. 0 = nothing, the default = the table above, the top = properly driven.
 inline Target targetFor (int source, float amount)
 {

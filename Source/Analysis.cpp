@@ -319,7 +319,8 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
     }
     L.refDb = referenceLevel (x, ch, fs);
 
-    const auto tgt = targetFor (L.source, r.amount);
+    auto tgt = targetFor (L.source, r.amount);
+    if (r.amount > 0.005f) tgt.addedDb += toneTargetOffsetDb[juce::jlimit (0, numTones - 1, r.tone)];
     L.targetDb = tgt.addedDb;
     Engine::Settings s;
     s.tone = r.tone; s.analog = r.analog; s.lowProtect = r.lowProtect; s.os = r.os;
