@@ -34,5 +34,6 @@ cmake --build build --target AutoSaturate_VST3 AutoSaturate_AU
 ```
 
 Tests: `-DAUTOSAT_BUILD_TEST=ON`, then `AUTOSAT_SOURCES=<folder> AutoSaturateTest <outdir> [harm,robust,alias,auto,dyn,match,state,gate,alloc,editor,ui]` (everything by default; UI snapshots to `<outdir>`; the source folder holds the benchmark WAVs, which aren't in the repo).
+Sales-page video: `scripts/video/make_sources.py <src>` (99 Hertz pack audio), then `AutoSaturateTest demo <render dir> <src>` drives the real editor offscreen and writes `frames.mp4` (1920x1080, 30 fps), `audio.wav` (the plugin's own output) and `timeline.txt`.
 `-DAUTOSAT_BENCH_ONLY=ON` builds `AutoSaturateBench` (harmonics, LEARN per source, CPU, flatness) for fast DSP tuning.
 Benchmark against other plugins: `scripts/bench/bench.py <sources> <out>` then `scripts/bench/report.py <out>` (pedalboard venv).
