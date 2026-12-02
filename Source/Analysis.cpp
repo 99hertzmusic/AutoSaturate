@@ -256,9 +256,10 @@ float addedEnergyDb (const std::vector<float>& mono, double fs, Engine::Settings
 }
 
 // Peak envelope the engine follows (same attack / release), 90th percentile of the active part.
-static float referenceLevel (const std::vector<float>& x, int ch, double fs)
+// Engine 2 follows the section's level (120 ms attack), so its reference is measured the same way.
+static float referenceLevel (const std::vector<float>& x, int ch, double fs, int engine)
 {
-    const float atk = (float) std::exp (-1.0 / (0.001 * fs)), rel = (float) std::exp (-1.0 / (1.5 * fs));
+    const float atk = (float) std::exp (-1.0 / ((engine >= 2 ? 0.12 : 0.001) * fs)), rel = (float) std::exp (-1.0 / (1.5 * fs));
     const size_t n = x.size() / (size_t) ch;
     float env = 0.0f;
     std::vector<float> v;
@@ -317,16 +318,17 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
         }
         m = std::vector<float> (m.begin() + (long) from, m.begin() + (long) (from + want));
     }
-    L.refDb = referenceLevel (x, ch, fs);
+    L.refDb = referenceLevel (x, ch, fs, r.engine);
 
     auto tgt = targetFor (L.source, r.amount);
-    if (r.amount > 0.005f) tgt.addedDb += toneTargetOffsetDb[juce::jlimit (0, numTones - 1, r.tone)];
+    if (r.amount > 0.005f) tgt.addedDb += (r.engine >= 2 ? toneTargetOffsetDb2 : toneTargetOffsetDb)[juce::jlimit (0, numTones - 1, r.tone)];
     L.targetDb = tgt.addedDb;
     Engine::Settings s;
     s.tone = r.tone; s.analog = r.analog; s.lowProtect = r.lowProtect; s.os = r.os;
     s.follow = ! r.manualDrive; s.followRefDb = L.refDb;
     s.eqDepth = juce::jlimit (0.0f, 1.0f, r.amount / (defaultAmount / 100.0f));
     s.drift = s.noise = s.flutter = false; s.tolerance = false;
+    s.engine = r.engine; s.highEnd = r.highEnd; s.amount = r.amount;
 
     const size_t settle = (size_t) (0.05 * fs);
     auto sl = s; sl.probeScale = 1.0e-3f;

@@ -126,7 +126,10 @@ struct AnalogState
 // Table: plate voltage as a function of grid-cathode voltage, solved at prepare. Dynamics: cathode bias that follows
 // the average plate current (level-dependent bias, more 2nd harmonic and a little compression when pushed), grid
 // conduction that charges the coupling cap (blocking after loud hits), and a little supply sag.
-class Triode
+// T = the table's sample type: float in the 1.0 engine (kept exactly), double in 1.1 (it runs the stage at smaller
+// signal levels, where float tables around the bias point would add quantisation noise).
+template <typename T>
+class TriodeT
 {
 public:
     void prepare (double fs)
@@ -178,9 +181,9 @@ private:
     static constexpr double Bplus = 250.0, Rp = 100.0e3, Rk = 1.5e3;
     static constexpr int N = 2048;
     static constexpr double vMin = -8.0, vMax = 2.0;
-    struct Tables { std::array<float, N + 1> vp {}, ip {}; };
-    const std::array<float, N + 1>* vpTab = nullptr;
-    const std::array<float, N + 1>* ipTab = nullptr;
+    struct Tables { std::array<T, N + 1> vp {}, ip {}; };
+    const std::array<T, N + 1>* vpTab = nullptr;
+    const std::array<T, N + 1>* ipTab = nullptr;
     double dt = 1.0 / 88200, vk0 = 1.0, vp0 = 170.0, ip0 = 0.0008, g0 = 60.0;
     double kCath = 0.0, kGrid = 0.0, kSag = 0.0;
     double vk = 1.0, vc = 0.0, sag = 0.0;
@@ -205,12 +208,12 @@ private:
                 if (m - (Bplus - Rp * koren (vgk, m)) > 0.0) hi = m; else lo = m;
             }
             const double vp = 0.5 * (lo + hi);
-            t.vp[(size_t) i] = (float) vp;
-            t.ip[(size_t) i] = (float) ((Bplus - vp) / Rp);
+            t.vp[(size_t) i] = (T) vp;
+            t.ip[(size_t) i] = (T) ((Bplus - vp) / Rp);
         }
         return t;
     }
-    inline double lookup (const std::array<float, N + 1>& t, double v) const
+    inline double lookup (const std::array<T, N + 1>& t, double v) const
     {
         double x = (v - vMin) / (vMax - vMin) * N;
         x = std::clamp (x, 0.0, (double) N - 1.0e-6);
@@ -221,6 +224,110 @@ private:
     double ipAt (double vgk) const { return lookup (*ipTab, vgk); }
     // grid conduction: the source resistance limits how far positive the grid can go (soft)
     static double softGridRel (double vgk) { return vgk <= 0.0 ? vgk : vgk / (1.0 + vgk * 2.5); }
+};
+using Triode = TriodeT<float>;          // 1.0 engine
+using TriodeHiRes = TriodeT<double>;    // 1.1 engine
+
+// ── TUBE, 1.1 engine, second stage: a push-pull pentode-style power stage (normalised units) ────────────────────────
+// Each half: plate current on a 3/2-power law above cutoff, and a plate that can't swing below its knee. Two halves in
+// push-pull (one slightly stronger than the other, like any real matched pair) cancel most of the even harmonics, so
+// this stage brings the odd "crunch" that rises steeply as the knee is reached, while the triode before it brings the
+// warm 2nd. With `dyn` on (ANALOG) it also has the hit-by-hit behaviour of the real thing:
+//   - grid conduction: a loud peak charges that half's coupling cap, so for ~0.1 s after a hit the stage idles colder
+//     (a touch thinner and grittier on the next quiet notes, then it recovers),
+//   - supply sag: sustained current pulls the supply down (30 ms), the knee comes closer and loud passages compress
+//     and crunch a little more, recovering in ~180 ms.
+// No UI of its own: the engine sets how hard it's hit from AMOUNT. Written from the textbook pentode / load-line /
+// push-pull picture (Child's 3/2 law, plate knee), no third-party code.
+class Pentode
+{
+public:
+    void prepare (double fs)
+    {
+        static const Tables shared = buildTables();
+        t = &shared;
+        const double dt = 1.0 / fs;
+        kChg = 1.0 - std::exp (-dt / 0.0008);   // grid current charges the coupling cap (fast)
+        kDis = 1.0 - std::exp (-dt / 0.095);    // and it leaks away through the grid resistor
+        kSagA = 1.0 - std::exp (-dt / 0.030);
+        kSagR = 1.0 - std::exp (-dt / 0.180);
+        ip0 = ipAt (vb);
+        const double h = 1.0e-3;
+        g0 = (plate (1.0 - R * ipAt (vb - h)) - plate (1.0 - R * ipAt (vb + h))) / (2 * h);   // per half, through the knee
+        qB = 1.0; qVp = plate (1.0 - R * ip0);
+        reset();
+    }
+    void reset() { vcA = vcB = 0.0; sag = 0.0; }
+
+    // v: unit small-signal gain in and out. k: how hard the grids are hit (volts per unit).
+    inline float process (float v, double k, bool dyn)
+    {
+        double ga = vb + k * v, gb = vb - k * v;
+        double B = 1.0;
+        if (dyn)
+        {
+            ga -= vcA; gb -= vcB;
+            if (ga > 0.0) vcA += kChg * ga * 0.35;
+            if (gb > 0.0) vcB += kChg * gb * 0.35;
+            vcA -= kDis * vcA; vcB -= kDis * vcB;
+            B = 1.0 - 0.18 * sag;
+        }
+        const double ia = ipAt (gridLimit (ga)), ib = ipAt (gridLimit (gb));
+        if (dyn)
+        {
+            const double d = std::max (0.0, (0.5 * (ia + ib) - ip0) / ip0);
+            sag += (d > sag ? kSagA : kSagR) * (d - sag);
+        }
+        const double vpa = plate (B - R * ia), vpb = plate (B - R * ib);
+        if (std::abs (B - qB) > 1.0e-12) { qB = B; qVp = plate (B - R * ip0); }   // the resting plate at this supply
+        const double vq = qVp;
+        // output transformer: the difference of the two plates (A slightly stronger: a little even harmonic stays).
+        // Referenced to the resting plate, so silence in is exactly silence out (no DC for the drive-undo to blow up).
+        const double out = (1.0 + imb) * (vq - vpa) - (1.0 - imb) * (vq - vpb);
+        return (float) (out / (2.0 * g0 * k));
+    }
+
+private:
+    // normalised: supply 1, cutoff at vg = -3, bias at -1.15, the knee reached near vg = -0.35
+    static constexpr double vb = -1.15, Vco = 3.0, R = 0.205, Vk = 0.11, W = 0.07, imb = 0.06;
+    static constexpr int N = 2048;
+    static constexpr double gMin = -6.0, gMax = 1.5, kMin = -10.0, kMax = 10.0;
+    struct Tables { std::array<double, N + 1> ip {}, kn {}; };
+    const Tables* t = nullptr;
+    double kChg = 0, kDis = 0, kSagA = 0, kSagR = 0, ip0 = 1, g0 = 1, vcA = 0, vcB = 0, sag = 0, qB = 1, qVp = 0;
+
+    static Tables buildTables()
+    {
+        Tables r;
+        for (int i = 0; i <= N; ++i)
+        {
+            const double vg = gMin + (gMax - gMin) * i / N;
+            const double s = std::log1p (std::exp (4.0 * (vg + Vco))) / 4.0;   // smooth cutoff
+            r.ip[(size_t) i] = std::pow (s, 1.5);
+            const double x = kMin + (kMax - kMin) * i / N;
+            r.kn[(size_t) i] = x > 30.0 ? x : std::log1p (std::exp (x));
+        }
+        return r;
+    }
+    static inline double gridLimit (double vg) { return vg <= 0.0 ? vg : vg / (1.0 + vg * 1.5); }   // grid conduction
+    static inline double lerp (const std::array<double, N + 1>& a, double x)
+    {
+        x = std::clamp (x, 0.0, (double) N - 1.0e-6);
+        const int i = (int) x; const double f = x - i;
+        return a[(size_t) i] + (a[(size_t) i + 1] - a[(size_t) i]) * f;
+    }
+    inline double ipAt (double vg) const
+    {
+        if (vg > gMax) { const double s = gMax + Vco; return std::pow (s, 1.5) + 1.5 * std::sqrt (s) * (vg - gMax); }
+        return lerp (t->ip, (vg - gMin) / (gMax - gMin) * N);
+    }
+    inline double plate (double vp) const   // the plate can't go under its knee
+    {
+        const double x = (vp - Vk) / W;
+        if (x >= kMax) return vp;
+        if (x <= kMin) return Vk;
+        return Vk + W * lerp (t->kn, (x - kMin) / (kMax - kMin) * N);
+    }
 };
 
 // ── TAPE: Jiles-Atherton magnetisation (normalised units, RK2) ─────────────────────────────────────────────────────

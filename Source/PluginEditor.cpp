@@ -944,6 +944,7 @@ AutoSaturateAudioProcessorEditor::AutoSaturateAudioProcessorEditor (AutoSaturate
     : AudioProcessorEditor (&p), proc (p), display (p),
       analogKey (P (p, "analog"), "ANALOG"), flutterKey (P (p, "flutter"), "FLUTTER"), autoKey (P (p, "driveAuto"), "AUTO"),
       matchKey (P (p, "match"), "MATCH"), lowKey (P (p, "lowProtect"), "LOW PROTECT"), originalKey (P (p, "original"), "ORIGINAL"),
+      highKey (P (p, "highEnd"), "HIGH END"),
       proPanel (p)
 {
     laf.reset (new HardwareLookAndFeel());
@@ -976,7 +977,9 @@ AutoSaturateAudioProcessorEditor::AutoSaturateAudioProcessorEditor (AutoSaturate
     lowKey.setTooltip ("LOW PROTECT: everything under 100 Hz passes clean, so the sub stays tight and mono-safe on kick and bass.");
     lowKey.onLockedClick = [this] { openPro ("LOW PROTECT IS PART OF THE UPGRADE"); };
     originalKey.setTooltip ("ORIGINAL: hear the sound without AutoSaturate (same level, same timing). Click again to hear it back.");
-    for (auto* k : { &analogKey, &flutterKey, &autoKey, &matchKey, &lowKey, &originalKey }) addAndMakeVisible (k);
+    highKey.setTooltip ("HIGH END: an open, saturated top. The highs are driven harder into the circuit and lifted after it, so they come out airy and a little crunchy rather than just brighter. Follows AMOUNT; the level stays matched.");
+    highKey.onLockedClick = [this] { openPro ("HIGH END IS PART OF THE UPGRADE"); };
+    for (auto* k : { &analogKey, &flutterKey, &autoKey, &matchKey, &lowKey, &originalKey, &highKey }) addAndMakeVisible (k);
 
     setupDial (amount, asat::defaultAmount, "AMOUNT: how much AutoSaturate adds. The default is subtle warmth you notice on an A/B. Turn it up for rich, then driven. Double-click for the default.");
     amount.setMouseDragSensitivity (320);
@@ -989,13 +992,13 @@ AutoSaturateAudioProcessorEditor::AutoSaturateAudioProcessorEditor (AutoSaturate
     driveAtt  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "drive", drive);
     mixAtt    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "mix", mix);
 
-    osButton.setTooltip ("Oversampling: runs the circuit at 2x or 4x the sample rate so the harmonics don't fold back as harsh aliasing. AUTO picks per tone.");
+    osButton.setTooltip ("Oversampling: runs the circuit at 2x or 4x the sample rate so the harmonics don't fold back as harsh aliasing. AUTO picks per tone. Also here: the ENGINE (sessions made with 1.0 keep the 1.0 sound until you switch).");
     osButton.onClick = [this] { showOversamplingMenu(); };
     addAndMakeVisible (osButton);
 
     licenceButton.getProperties().set ("pill", true);
     licenceButton.onClick = [this] { openPro ({}); };
-    licenceButton.setTooltip ("Free: AUTO DRIVE, AMOUNT, MATCH, TAPE and TUBE. The upgrade adds ANALOG, CONSOLE, TRANSFORMER, CLIP, MIX, LOW PROTECT and manual DRIVE.");
+    licenceButton.setTooltip ("Free: AUTO DRIVE, AMOUNT, MATCH, TAPE, TUBE and HIGH END. The upgrade adds ANALOG, CONSOLE, TRANSFORMER, CLIP, MIX, LOW PROTECT and manual DRIVE.");
     addAndMakeVisible (licenceButton);
     proPanel.onLicenceChanged = [this] { updateLocks(); repaint(); };
 
@@ -1017,12 +1020,17 @@ juce::PopupMenu AutoSaturateAudioProcessorEditor::buildOversamplingMenu()
     m.setLookAndFeel (&getLookAndFeel());
     const int cur = juce::roundToInt (proc.apvts.getRawParameterValue ("oversampling")->load());
     const auto eff = proc.resolve();
-    const int autoOs = asat::autoOversampling (eff.tone, proc.getRate(), eff.analog);
+    const int autoOs = asat::autoOversampling (eff.tone, proc.getRate(), eff.analog, eff.engine);
     m.addSectionHeader ("OVERSAMPLING");
     m.addItem (1, "AUTO (" + (autoOs == 1 ? juce::String ("OFF") : juce::String (autoOs) + "x") + " FOR THIS TONE)", true, cur == 0);
     m.addItem (2, "OFF (LIGHTEST ON CPU)", true, cur == 1);
     m.addItem (3, "2x", true, cur == 2);
     m.addItem (4, "4x (CLEANEST)", true, cur == 3);
+    // Sessions saved with 1.0 keep the 1.0 engine (they sound exactly as they did); this is where to move them on.
+    const int eng = proc.getEngine();
+    m.addSectionHeader ("ENGINE");
+    m.addItem (11, "1.1: REALER (TWO-STAGE TUBE, HIT BY HIT)", true, eng >= 2);
+    m.addItem (12, "1.0: AS OLD SESSIONS WERE MADE", true, eng == 1);
     return m;
 }
 
@@ -1033,6 +1041,7 @@ void AutoSaturateAudioProcessorEditor::showOversamplingMenu()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&osButton), [safe] (int r)
     {
         if (safe == nullptr || r == 0) return;
+        if (r >= 11) { safe->proc.setEngine (r == 11 ? 2 : 1); return; }
         auto* prm = safe->proc.apvts.getParameter ("oversampling");
         prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) (r - 1))); prm->endChangeGesture();
     });
@@ -1054,8 +1063,9 @@ void AutoSaturateAudioProcessorEditor::resized()
     const int kw2 = (secTone.getWidth() - 8) / 2;
     toneKeys[3]->setBounds (secTone.getX(), 488, kw2, 46);
     toneKeys[4]->setBounds (secTone.getX() + kw2 + 8, 488, kw2, 46);
-    analogKey.setBounds (secTone.getX(), 548, kw2, 46);
-    flutterKey.setBounds (secTone.getX() + kw2 + 8, 548, kw2, 46);
+    analogKey.setBounds (secTone.getX(), 548, kw, 46);
+    flutterKey.setBounds (secTone.getX() + kw + 8, 548, kw, 46);
+    highKey.setBounds (secTone.getX() + 2 * (kw + 8), 548, kw, 46);
 
     amount.setBounds (secAmount.getCentreX() - 66, 438, 132, 132);
     drive.setBounds (secDrive.getCentreX() - 34, 440, 68, 68);
@@ -1130,6 +1140,7 @@ void AutoSaturateAudioProcessorEditor::updateLocks()
     }
     analogKey.setLocked (upgradeAnalog && ! up);
     flutterKey.setLocked (upgradeFlutter && ! up);
+    highKey.setLocked (upgradeHighEnd && ! up);
     autoKey.setLocked (upgradeManualDrive && ! up);
     lowKey.setLocked (upgradeLowProtect && ! up);
     drive.locked = upgradeManualDrive && ! up;
@@ -1182,6 +1193,7 @@ void AutoSaturateAudioProcessorEditor::timerCallback()
     matchKey.showValue (e.match);
     lowKey.showValue (e.lowProtect);
     originalKey.showValue (e.original);
+    highKey.showValue (e.highEnd);
     drive.setEnabled (e.manualDrive || drive.locked);
     const bool ll = learning;
     if ((bool) learnButton.getProperties()["lit"] != ll) { learnButton.getProperties().set ("lit", ll); learnButton.repaint(); }
@@ -1214,7 +1226,7 @@ void AutoSaturateAudioProcessorEditor::timerCallback()
     }
     else
     {
-        ledLabel = "AUTO" + dot + asat::sourceName (L.source);
+        ledLabel = "AUTO" + dot + asat::sourceName (L.source) + (e.engine < 2 ? dot + "1.0 ENGINE" : juce::String());
         ledText = toneWord (e.tone) + dot + amountWord (pct) + (pct >= 0.5f ? dot + "DRIVE " + dbText (display.shownDrive()) : juce::String());
     }
     repaint (ledArea.expanded (12));
@@ -1293,7 +1305,7 @@ void AutoSaturateAudioProcessorEditor::paint (juce::Graphics& g)
     {
         g.setFont (Fonts::silkMed (12.0f, 0.06f));
         g.setColour (Pal::silkLo);
-        g.drawText ("Free: AUTO DRIVE, AMOUNT, MATCH, TAPE + TUBE. Click a padlock to see the upgrade.",
+        g.drawText ("Free: AUTO DRIVE, AMOUNT, MATCH, TAPE + TUBE, HIGH END. Click a padlock to see the upgrade.",
                     juce::Rectangle<int> (padX, H - 22, 700, 14), juce::Justification::centredLeft);
     }
 }

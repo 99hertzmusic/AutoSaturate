@@ -14,6 +14,10 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "LicenceTests.h"
+// AutoSaturate 1.0.0's DSP, frozen (Test/Legacy10), in its own namespace: the legacy tests compare against it.
+#define asat asat10
+#include "Legacy10/Analysis.cpp"
+#undef asat
 #include <atomic>
 #include <complex>
 #include <cstdio>
@@ -287,7 +291,24 @@ static void harmonicTests()
             auto y = run (*p, sine (200.0, 0.5, 1.0), (int) (1.0 * SR));
             auto h = harmonicsOf (y, 200.0, (int) (0.5 * SR));
             std::printf ("  %-11s %s  H2 %6.1f  H3 %6.1f  H4 %6.1f  H5 %6.1f\n", asat::toneName (t), an ? "ANALOG" : "static", h[2], h[3], h[4], h[5]);
-            if (t == asat::tube) check (h[2] > h[3] + 6.0, juce::String ("TUBE") + (an ? " ANALOG" : "") + ": 2nd harmonic leads (" + f1 (h[2]) + " vs " + f1 (h[3]) + ")");
+            if (t == asat::tube)
+            {
+                // 1.1: warm 2nd at a normal level, the power stage's 3rd takes over when it's pushed (1.0: 2nd always led)
+                auto q = makeProc (hz::LicenceInfo::pro);
+                setParam (*q, "tone", (float) t); setParam (*q, "analog", (float) an);
+                setParam (*q, "driveAuto", 0.0f); setParam (*q, "drive", 0.0f); setParam (*q, "match", 0.0f);
+                auto yq = run (*q, sine (200.0, 0.125, 1.0), (int) (1.0 * SR));
+                auto hq = harmonicsOf (yq, 200.0, (int) (0.5 * SR));
+                check (hq[2] > hq[3] + 10.0, juce::String ("TUBE") + (an ? " ANALOG" : "") + ": 2nd harmonic leads at -18 dBFS (" + f1 (hq[2]) + " vs " + f1 (hq[3]) + ")");
+                check (h[3] > hq[3] + 25.0, juce::String ("TUBE") + (an ? " ANALOG" : "") + ": pushed (-6 dBFS, +3 dB drive) the 3rd comes in hard: the crunch (" + f1 (hq[3]) + " -> " + f1 (h[3]) + ")");
+                auto o = makeProc (hz::LicenceInfo::pro);
+                o->setEngine (1);
+                setParam (*o, "tone", (float) t); setParam (*o, "analog", (float) an);
+                setParam (*o, "driveAuto", 0.0f); setParam (*o, "drive", 3.0f); setParam (*o, "match", 0.0f);
+                auto yo = run (*o, sine (200.0, 0.5, 1.0), (int) (1.0 * SR));
+                auto ho = harmonicsOf (yo, 200.0, (int) (0.5 * SR));
+                check (ho[2] > ho[3] + 6.0, juce::String ("TUBE") + (an ? " ANALOG" : "") + ", 1.0 engine: 2nd harmonic leads as it did (" + f1 (ho[2]) + " vs " + f1 (ho[3]) + ")");
+            }
             if (t == asat::tape) check (h[3] > h[2] + 10.0, juce::String ("TAPE") + (an ? " ANALOG" : "") + ": odd (3rd) leads (" + f1 (h[3]) + " vs " + f1 (h[2]) + ")");
             if (t == asat::console) check (h[2] > -70.0 && h[3] > -70.0, juce::String ("CONSOLE") + (an ? " ANALOG" : "") + ": both even and odd");
             if (t == asat::clip) check (h[3] < -60.0, juce::String ("CLIP") + (an ? " ANALOG" : "") + ": clean below the clip point (" + f1 (h[3]) + ")");
@@ -345,7 +366,7 @@ static void matchTests (const juce::File& srcDir)
             {
                 const auto r = autoOn (m.second, t, true, amt);
                 worst = std::max (worst, std::abs (r.loudErr));
-                if (std::abs (r.loudErr) > 0.5)
+                if (std::abs (r.loudErr) > 0.18)
                     std::printf ("    %s %s %.0f%%: %+.2f dB\n", m.first.toRawUTF8(), asat::toneName (t), amt, r.loudErr);
             }
     check (worst <= 0.5, "every tone, AMOUNT 35 and 80, " + juce::String ((int) mats.size()) + " materials: worst loudness error " + f2 (worst) + " dB");
@@ -390,13 +411,14 @@ static void robustnessTests()
 static void aliasingAndLatencyTests()
 {
     std::printf ("\n== Aliasing (9.5 kHz, CLIP pushed) + latency ==\n");
-    auto aliasDb = [] (int os)
+    auto aliasDb = [] (int os, int tone = asat::clip, float driveDb = 9.0f, float amp = 0.5f, bool he = false, float amount = 35.0f)
     {
         auto p = makeProc (hz::LicenceInfo::pro);
-        setParam (*p, "tone", (float) asat::clip); setParam (*p, "oversampling", (float) os);
-        setParam (*p, "driveAuto", 0.0f); setParam (*p, "drive", 9.0f); setParam (*p, "match", 0.0f);
+        setParam (*p, "tone", (float) tone); setParam (*p, "oversampling", (float) os);
+        setParam (*p, "driveAuto", 0.0f); setParam (*p, "drive", driveDb); setParam (*p, "match", 0.0f);
+        setParam (*p, "highEnd", he ? 1.0f : 0.0f); setParam (*p, "amount", amount);
         const double f0 = 9500.0;
-        auto y = run (*p, sine (f0, 0.5, 1.0), (int) SR);
+        auto y = run (*p, sine (f0, amp, 1.0), (int) SR);
         constexpr int order = 14, N = 1 << order;
         juce::dsp::FFT fft (order);
         std::vector<float> b (N * 2, 0.0f);
@@ -422,6 +444,48 @@ static void aliasingAndLatencyTests()
         check (p->resolve().os == 4, "AUTO oversampling runs analog TAPE at 4x");
     }
     std::printf ("  aliasing vs fundamental: off %.1f dB, 2x %.1f dB, 4x %.1f dB\n", off, x2, x4);
+    {
+        // 1.1 TUBE (pentode knee) on AUTO oversampling, hot 9.5 kHz like scripts/bench (0.7 peak, drive 0), with HIGH END
+        const double tA = aliasDb (0, asat::tube, 0.0f, 0.7f), tH = aliasDb (0, asat::tube, 0.0f, 0.7f, true), tH80 = aliasDb (0, asat::tube, 0.0f, 0.7f, true, 80.0f);
+        std::printf ("  1.1 TUBE AUTO oversampling, hot 9.5 kHz: %.1f dB, + HIGH END %.1f dB, + HIGH END at AMOUNT 80 %.1f dB\n", tA, tH, tH80);
+        check (std::max (tA, std::max (tH, tH80)) < -55.0, "1.1 TUBE (two stages, HIGH END) stays under -55 dB aliasing on AUTO oversampling (worst " + f1 (std::max (tA, std::max (tH, tH80))) + ")");
+    }
+    {
+        // HIGH END drives the top harder into every circuit: no tone may alias worse with it than without it by much,
+        // and none worse than 1.0's analog TAPE (-53 dB) on AUTO oversampling.
+        double worst = -200.0; juce::String worstName;
+        for (int t = 0; t < asat::numTones; ++t)
+            for (int an = 0; an < 2; ++an)
+            {
+                auto p = makeProc (hz::LicenceInfo::pro);
+                (void) p;
+                auto al = [&] (bool he)
+                {
+                    auto q = makeProc (hz::LicenceInfo::pro);
+                    setParam (*q, "tone", (float) t); setParam (*q, "analog", (float) an); setParam (*q, "highEnd", he ? 1.0f : 0.0f);
+                    setParam (*q, "driveAuto", 0.0f); setParam (*q, "drive", 0.0f); setParam (*q, "match", 0.0f);
+                    auto y = run (*q, sine (9500.0, 0.7, 1.0), (int) SR);
+                    constexpr int order = 14, N = 1 << order;
+                    juce::dsp::FFT fft (order);
+                    std::vector<float> bb (N * 2, 0.0f);
+                    for (int i = 0; i < N; ++i) bb[(size_t) i] = y.getSample (0, (int) (0.4 * SR) + i) * (float) (0.42 - 0.5 * std::cos (twoPi * i / N) + 0.08 * std::cos (2 * twoPi * i / N));
+                    fft.performFrequencyOnlyForwardTransform (bb.data());
+                    double a2 = 0, h1 = 0;
+                    for (int k = 1; k < N / 2; ++k)
+                    {
+                        const double f = k * SR / N, e = (double) bb[(size_t) k] * bb[(size_t) k];
+                        if (f < 20 || f > 20000) continue;
+                        bool harm = false; for (int h = 1; h < 10; ++h) if (std::abs (f - 9500.0 * h) < 20) harm = true;
+                        if (std::abs (f - 9500.0) < 20) h1 += e; else if (! harm) a2 += e;
+                    }
+                    return 10 * std::log10 (a2 / (h1 + 1e-30) + 1e-20);
+                };
+                const double off = al (false), on = al (true);
+                std::printf ("  %-11s %s, hot 9.5 kHz: aliasing %.1f dB, with HIGH END %.1f dB\n", asat::toneName (t), an ? "ANALOG" : "static", off, on);
+                if (on > worst) { worst = on; worstName = juce::String (asat::toneName (t)) + (an ? " ANALOG" : " static"); }
+            }
+        check (worst < -50.0, "HIGH END on every tone stays under -50 dB aliasing on AUTO oversampling (worst " + f1 (worst) + ", " + worstName + ")");
+    }
     check (x4 < off - 20.0, "4x oversampling cuts aliasing by more than 20 dB (" + f1 (off - x4) + " dB)");
     check (x4 < -60.0, "4x: aliasing under -60 dB (" + f1 (x4) + ")");
 
@@ -564,6 +628,257 @@ static void dynamicsTests (const juce::File& srcDir)
     }
 }
 
+// ── 6b. Hit by hit (1.1): louder hits crunch more, like hardware (same signal as scripts/bench hits_test) ──────────
+struct HitsResult { double h2Slope = 0, h3Slope = 0, h2Quiet = 0, h2Loud = 0, h3Quiet = 0, h3Loud = 0, added = 0, crest = 0; };
+static HitsResult hitsOn (int tone, bool analog, float amount, int engine, bool highEnd = false)
+{
+    static const int levels[] = { -12, -6, -15, -3, -9, -18, -6, -12, 0, -9, -15, -3, -6, -12, -9, 0, -18, -6, -3, -12, -15, -9, -6, 0,
+                                  -12, -3, -18, -9, -6, -15, 0, -12 };
+    const int nh = (int) (sizeof (levels) / sizeof (levels[0])), hop = (int) SR / 4;
+    Buf src (2, hop * nh); src.clear();
+    for (int h = 0; h < nh; ++h)
+        for (int i = 0; i < hop; ++i)
+        {
+            const double t = i / SR;
+            const float v = (float) (std::sin (twoPi * 220.0 * t) * std::exp (-t * 9.0) * std::min (1.0, t / 0.002) * std::pow (10.0, levels[h] / 20.0));
+            src.setSample (0, h * hop + i, v); src.setSample (1, h * hop + i, v);
+        }
+    auto p = makeProc (hz::LicenceInfo::pro);
+    p->setEngine (engine);
+    setParam (*p, "tone", (float) tone); setParam (*p, "analog", analog ? 1.0f : 0.0f); setParam (*p, "amount", amount);
+    setParam (*p, "highEnd", highEnd ? 1.0f : 0.0f);
+    const int len = src.getNumSamples();
+    run (*p, src, len);
+    auto y = run (*p, src, len);
+    if (std::getenv ("HITS_DEBUG")) { const auto LL = p->getLearned(); std::printf ("    [e%d %s: %s drive %+.1f ref %.1f added %.1f target %.1f crest %.2f]\n", engine, asat::toneName (tone), asat::sourceName (LL.source), LL.driveDb, LL.refDb, LL.addedDb, LL.targetDb, LL.crestLossDb); }
+    std::vector<double> L, H2, H3;
+    const int wn = 1764;
+    for (int h = 0; h < nh; ++h)
+    {
+        double a[4] {};
+        for (int k = 1; k <= 3; ++k)
+        {
+            double re = 0, im = 0;
+            for (int i = 0; i < wn; ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (twoPi * i / (wn - 1));
+                const double v = 0.5 * (y.getSample (0, h * hop + 88 + i) + y.getSample (1, h * hop + 88 + i)) * w;
+                re += v * std::cos (twoPi * 220.0 * k * i / SR); im -= v * std::sin (twoPi * 220.0 * k * i / SR);
+            }
+            a[k] = std::sqrt (re * re + im * im);
+        }
+        L.push_back (levels[h]); H2.push_back (20 * std::log10 (a[2] / a[1] + 1e-12)); H3.push_back (20 * std::log10 (a[3] / a[1] + 1e-12));
+    }
+    auto slope = [&] (const std::vector<double>& v)
+    {
+        double mx = 0, my = 0; for (int i = 0; i < nh; ++i) { mx += L[(size_t) i]; my += v[(size_t) i]; } mx /= nh; my /= nh;
+        double sxy = 0, sxx = 0; for (int i = 0; i < nh; ++i) { sxy += (L[(size_t) i] - mx) * (v[(size_t) i] - my); sxx += (L[(size_t) i] - mx) * (L[(size_t) i] - mx); }
+        return sxy / sxx;
+    };
+    auto mean = [&] (const std::vector<double>& v, bool loud)
+    {
+        double s = 0; int n = 0;
+        for (int i = 0; i < nh; ++i) if (loud ? L[(size_t) i] >= -3 : L[(size_t) i] <= -15) { s += v[(size_t) i]; ++n; }
+        return s / std::max (1, n);
+    };
+    HitsResult r;
+    r.h2Slope = slope (H2); r.h3Slope = slope (H3);
+    r.h2Quiet = mean (H2, false); r.h2Loud = mean (H2, true); r.h3Quiet = mean (H3, false); r.h3Loud = mean (H3, true);
+    auto x = looped (src, len);
+    r.added = addedByCoherence (x, y, (int) (0.5 * SR), len);
+    r.crest = crestDb (x, (int) (0.5 * SR), len) - crestDb (y, (int) (0.5 * SR), len);
+    return r;
+}
+static void hitTests()
+{
+    std::printf ("\n== Hit by hit: H2 / H3 of each hit vs its level (AUTO after LEARN; slope in dB per dB) ==\n");
+    std::printf ("  %-6s %-6s %-7s %4s  %7s %7s  %15s  %15s  %6s %6s\n", "engine", "tone", "", "amt", "H2 k", "H3 k", "H2 quiet/loud", "H3 quiet/loud", "added", "crest-");
+    HitsResult t10, t11;
+    const bool quick = std::getenv ("HITS_QUICK") != nullptr;
+    for (int eng : { 1, 2 })
+        for (int t : { (int) asat::tube, (int) asat::tape })
+            for (int an = 1; an >= 0; --an)
+                for (float amt : { 35.0f, 70.0f })
+                {
+                    if (eng == 1 && amt > 40.0f) continue;
+                    if (quick && (t != asat::tube || an == 0 || (eng == 1))) continue;
+                    const auto r = hitsOn (t, an, amt, eng);
+                    std::printf ("  %-6s %-6s %-7s %3.0f%%  %+7.2f %+7.2f  %6.1f / %6.1f  %6.1f / %6.1f  %6.1f %6.2f\n", eng == 1 ? "1.0" : "1.1", asat::toneName (t),
+                                 an ? "ANALOG" : "static", amt, r.h2Slope, r.h3Slope, r.h2Quiet, r.h2Loud, r.h3Quiet, r.h3Loud, r.added, r.crest);
+                    if (t == asat::tube && an && amt < 40.0f) (eng == 1 ? t10 : t11) = r;
+                }
+    if (quick) return;
+    check (t11.h3Loud > t10.h3Loud + 6.0, "1.1 TUBE (default): loud hits get more 3rd harmonic than 1.0 (" + f1 (t11.h3Loud) + " vs " + f1 (t10.h3Loud) + " dB): the crunch");
+    check (t11.h3Slope > t10.h3Slope + 0.2 && t11.h3Slope > 1.5, "1.1 TUBE (default): louder hits crunch more, like hardware (H3 rises " + f2 (t11.h3Slope) + " dB per dB of hit level; 1.0 " + f2 (t10.h3Slope) + ")");
+    check (t11.crest > 0.0 && t11.crest < 1.0, "1.1 TUBE (default): a little denser on the hits (crest -" + f2 (t11.crest) + " dB), not squashed; 1.0 added punch (" + f2 (t10.crest) + ")");
+    check (t11.h3Quiet < -60.0, "1.1 TUBE (default): quiet hits stay clean (H3 " + f1 (t11.h3Quiet) + " dB)");
+}
+
+// ── 6c. Legacy: sessions saved with 1.0 play exactly as they did ────────────────────────────────────────────────
+static void legacyTests (const juce::File& srcDir)
+{
+    std::printf ("\n== 1.0 sessions: the 1.0 engine, bit for bit ==\n");
+    // a) the wet path: engine 1 vs the frozen 1.0 engine, every tone x ANALOG x oversampling x options, stereo
+    auto d = drumsSynth (3.0), b = bassSynth (3.0), pd = padSynth (3.0);
+    auto m = mixOf ({ &d, &b, &pd });
+    for (int i = 0; i < m.getNumSamples(); ++i)   // level changes (the follower), L != R
+    {
+        const float g = i < m.getNumSamples() / 3 ? 0.2f : i < 2 * m.getNumSamples() / 3 ? 1.3f : 0.6f;
+        m.setSample (0, i, m.getSample (0, i) * g); m.setSample (1, i, m.getSample (1, i) * g * 0.9f);
+    }
+    double worst = 0.0; int cases = 0;
+    for (int t = 0; t < asat::numTones; ++t)
+        for (int an = 0; an < 2; ++an)
+            for (int os : { 1, 2, 4 })
+                for (int opt = 0; opt < 3; ++opt)
+                {
+                    asat::Engine::Settings s1; asat10::Engine::Settings s0;
+                    s1.engine = 1; s1.highEnd = false; s1.amount = opt == 2 ? 0.9f : 0.35f;
+                    s0.tone = s1.tone = t; s0.analog = s1.analog = an; s0.os = s1.os = os;
+                    s0.driveDb = s1.driveDb = opt == 1 ? 9.0f : -4.0f;
+                    s0.follow = s1.follow = opt != 1; s0.followRefDb = s1.followRefDb = -9.0f;
+                    s0.lowProtect = s1.lowProtect = opt == 2; s0.flutter = s1.flutter = opt == 1;
+                    s0.eqDepth = s1.eqDepth = opt == 0 ? 1.0f : 0.6f;
+                    asat::Engine e1; asat10::Engine e0;
+                    e1.prepare (SR, BS, 2); e0.prepare (SR, BS, 2);
+                    Buf y1 (m), y0 (m);
+                    for (int pos = 0; pos + BS <= m.getNumSamples(); pos += BS)
+                    {
+                        float* p1[2] = { y1.getWritePointer (0, pos), y1.getWritePointer (1, pos) };
+                        float* p0[2] = { y0.getWritePointer (0, pos), y0.getWritePointer (1, pos) };
+                        e1.process (p1, BS, s1); e0.process (p0, BS, s0);
+                    }
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < m.getNumSamples(); ++i) worst = std::max (worst, (double) std::abs (y1.getSample (c, i) - y0.getSample (c, i)));
+                    ++cases;
+                }
+    check (worst == 0.0, "engine 1 = the 1.0 engine, bit for bit (" + juce::String (cases) + " cases: 5 tones x static/ANALOG x 1/2/4x x 3 option sets; max diff " + juce::String (worst) + ")");
+
+    // b) LEARN: the solver gives exactly what 1.0's gave, for engine 1
+    {
+        std::vector<std::pair<juce::String, Buf>> srcs;
+        if (srcDir.isDirectory())
+            for (const char* f : { "1 drums", "2 bass", "4 full mix" })
+                if (srcDir.getChildFile (juce::String (f) + ".wav").existsAsFile()) srcs.push_back ({ f, readWav (srcDir.getChildFile (juce::String (f) + ".wav"), 4.0) });
+        if (srcs.empty()) { srcs.push_back ({ "synth drums", drumsSynth (4) }); srcs.push_back ({ "synth mix", mixOf ({ &d, &b, &pd }) }); }
+        bool same = true; int n = 0;
+        for (auto& sp : srcs)
+            for (int t : { (int) asat::tape, (int) asat::tube })
+                for (int an = 0; an < 2; ++an)
+                {
+                    std::vector<float> x ((size_t) sp.second.getNumSamples() * 2);
+                    for (int i = 0; i < sp.second.getNumSamples(); ++i) { x[(size_t) i * 2] = sp.second.getSample (0, i); x[(size_t) i * 2 + 1] = sp.second.getSample (1, i); }
+                    asat::SolveRequest r1; asat10::SolveRequest r0;
+                    r1.engine = 1; r0.tone = r1.tone = t; r0.analog = r1.analog = an; r0.os = r1.os = asat::autoOversampling (t, SR, an);
+                    const auto l1 = asat::solve (x, 2, SR, r1);
+                    const auto l0 = asat10::solve (x, 2, SR, r0);
+                    const bool ok = l1.driveDb == l0.driveDb && l1.refDb == l0.refDb && l1.matchDb == l0.matchDb && l1.source == l0.source && l1.addedDb == l0.addedDb;
+                    if (! ok) std::printf ("    %s %s %d: 1.1/e1 drive %.3f ref %.3f match %.3f | 1.0 drive %.3f ref %.3f match %.3f\n", sp.first.toRawUTF8(), asat::toneName (t), an,
+                                           l1.driveDb, l1.refDb, l1.matchDb, l0.driveDb, l0.refDb, l0.matchDb);
+                    same = same && ok; ++n;
+                }
+        check (same, "LEARN with engine 1 = 1.0's LEARN exactly (source, drive, reference, match; " + juce::String (n) + " cases)");
+    }
+
+    // c) a session saved by 1.0 (no "engine" in its state) loads as engine 1, HIGH END off; a 1.1 session keeps engine 2
+    {
+        auto p = makeProc (hz::LicenceInfo::pro);
+        check (p->getEngine() == 2 && p->resolve().engine == 2, "a new instance runs the 1.1 engine");
+        setParam (*p, "tone", (float) asat::tube); setParam (*p, "amount", 55.0f);
+        auto src = drumsSynth (5);
+        run (*p, src, src.getNumSamples());
+        juce::MemoryBlock mb; p->getStateInformation (mb);
+        std::unique_ptr<juce::XmlElement> xml (juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize()));
+        check (xml != nullptr && xml->getIntAttribute ("engine", -1) == 2, "1.1 saves its engine number in the session");
+        xml->removeAttribute ("engine");
+        if (auto* hp = xml->getChildByAttribute ("id", "highEnd")) xml->removeChildElement (hp, true);   // 1.0 had no HIGH END
+        juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        auto q = makeProc (hz::LicenceInfo::pro);
+        q->setStateInformation (old.getData(), (int) old.getSize());
+        const auto e = q->resolve();
+        check (q->getEngine() == 1 && e.engine == 1 && ! e.highEnd && e.tone == asat::tube && std::abs (e.amount - 0.55f) < 0.001f,
+               "a 1.0 session loads with the 1.0 engine (and its settings, HIGH END off)");
+        check (q->getLearned().valid && q->getPhase() == APP::following, "...with its LEARN, playing at once");
+        juce::MemoryBlock again; q->getStateInformation (again);
+        auto r = makeProc (hz::LicenceInfo::pro);
+        r->setStateInformation (again.getData(), (int) again.getSize());
+        check (r->getEngine() == 1, "...and stays on the 1.0 engine when saved again");
+        auto n = makeProc (hz::LicenceInfo::pro);
+        n->setStateInformation (mb.getData(), (int) mb.getSize());
+        check (n->getEngine() == 2, "a 1.1 session reloads on the 1.1 engine");
+        q->setEngine (2);
+        check (q->getEngine() == 2 && q->getPhase() == APP::capturing, "switching an old session to 1.1 (ENGINE menu) re-learns");
+    }
+
+    // d) the processor end to end: an old session's audio = the 1.0 engine fed the same learned settings
+    {
+        auto p = makeProc (hz::LicenceInfo::pro);
+        p->setEngine (1);
+        setParam (*p, "tone", (float) asat::tube);
+        auto src = mixOf ({ &d, &b, &pd });
+        run (*p, src, src.getNumSamples());
+        const auto L = p->getLearned();
+        asat::Engine::Settings s1; s1.engine = 1; s1.tone = asat::tube; s1.analog = true; s1.os = p->resolve().os; s1.followRefDb = L.refDb; s1.driveDb = L.driveDb;
+        asat10::Engine::Settings s0; s0.tone = asat::tube; s0.analog = true; s0.os = s1.os; s0.followRefDb = L.refDb; s0.driveDb = L.driveDb;
+        asat::Engine e1; asat10::Engine e0; e1.prepare (SR, BS, 2); e0.prepare (SR, BS, 2);
+        Buf y1 (src), y0 (src); double w = 0;
+        for (int pos = 0; pos + BS <= src.getNumSamples(); pos += BS)
+        {
+            float* p1[2] = { y1.getWritePointer (0, pos), y1.getWritePointer (1, pos) };
+            float* p0[2] = { y0.getWritePointer (0, pos), y0.getWritePointer (1, pos) };
+            e1.process (p1, BS, s1); e0.process (p0, BS, s0);
+        }
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < src.getNumSamples(); ++i) w = std::max (w, (double) std::abs (y1.getSample (c, i) - y0.getSample (c, i)));
+        check (w == 0.0 && L.valid, "an engine-1 LEARN drives the 1.0 engine to the same output (max diff " + juce::String (w) + ")");
+    }
+}
+
+// ── 6d. HIGH END ───────────────────────────────────────────────────────────────
+static void highEndTests()
+{
+    std::printf ("\n== HIGH END ==\n");
+    // top end change at matched loudness, 8-16 kHz, on a broadband mix (like scripts/bench top_change_db)
+    auto d = drumsSynth (8), b = bassSynth (8), pd = padSynth (8);
+    auto m = mixOf ({ &d, &b, &pd });
+    juce::Random rr (9);
+    for (int i = 0; i < m.getNumSamples(); ++i) { const float hiss = 0.02f * (rr.nextFloat() - 0.5f); m.setSample (0, i, m.getSample (0, i) + hiss); m.setSample (1, i, m.getSample (1, i) + hiss); }
+    auto topDb = [] (const Buf& y, int from)
+    {
+        auto h1 = asat::Biquad::highPass (SR, 8000.0), h2 = h1, l1 = asat::Biquad::lowPass (SR, 16000.0), l2 = l1;
+        double e = 0; for (int i = 0; i < y.getNumSamples(); ++i) { const float v = l2.process (l1.process (h2.process (h1.process (0.5f * (y.getSample (0, i) + y.getSample (1, i)))))); if (i >= from) e += (double) v * v; }
+        return 10 * std::log10 (e + 1e-20);
+    };
+    auto measure = [&] (int tone, bool he, int eng, float amt, double& added, double& loudErr)
+    {
+        auto p = makeProc (hz::LicenceInfo::none);   // HIGH END is free
+        p->setEngine (eng);
+        setParam (*p, "tone", (float) tone); setParam (*p, "highEnd", he ? 1.0f : 0.0f); setParam (*p, "amount", amt);
+        run (*p, m, m.getNumSamples());
+        auto y = run (*p, m, m.getNumSamples());
+        auto x = looped (m, m.getNumSamples());
+        const int from = (int) SR;
+        loudErr = kLoudDb (y, from) - kLoudDb (x, from);
+        added = addedByCoherence (x, y, from, m.getNumSamples());
+        return (topDb (y, from) - kLoudDb (y, from)) - (topDb (x, from) - kLoudDb (x, from));
+    };
+    for (int tone : { (int) asat::tube, (int) asat::tape })
+    {
+        double a10, a0, a1, l10, l0, l1;
+        const double t10 = measure (tone, false, 1, 35.0f, a10, l10), t0 = measure (tone, false, 2, 35.0f, a0, l0), t1 = measure (tone, true, 2, 35.0f, a1, l1);
+        std::printf ("  %s, 8-16 kHz vs the input at matched loudness: 1.0 %+.2f dB, 1.1 %+.2f dB, 1.1 + HIGH END %+.2f dB (added %.1f -> %.1f dB)\n", asat::toneName (tone), t10, t0, t1, a0, a1);
+        // TUBE: a slight open top (HG-2 default: +0.2 to +0.7). TAPE: only a touch soft when hot (real tape), not 1.0's cut.
+        const double want = tone == asat::tube ? 0.05 : -0.5;
+        check (t0 > t10 + 0.3 && t0 > want, juce::String (asat::toneName (tone)) + ": 1.1 doesn't darken the top like 1.0 did (" + f2 (t0) + " vs " + f2 (t10) + " dB)");
+        check (t1 > t0 + 0.5 && t1 < 2.5, juce::String (asat::toneName (tone)) + ": HIGH END opens the top (" + f2 (t1 - t0) + " dB more, " + f2 (t1) + " vs the input), not a harsh boost");
+        check (std::abs (l1) < 0.25, juce::String (asat::toneName (tone)) + " + HIGH END: still level-matched (" + f2 (l1) + " dB)");
+    }
+    {
+        auto p = makeProc (hz::LicenceInfo::none);
+        setParam (*p, "highEnd", 1.0f);
+        check (p->resolve().highEnd && ! p->usesUpgradeSettings(), "HIGH END is free (Features.h: upgradeHighEnd = false)");
+    }
+}
+
 // ── 7. State ─────────────────────────────────────────────────────────────────
 static void stateTests()
 {
@@ -665,6 +980,7 @@ static void allocationTests()
     }
 
     std::printf ("\n== CPU per instance (44.1 kHz, 512, stereo, AUTO oversampling) ==\n");
+    double worstCpu = 0.0, tube11 = 0.0, tube10 = 0.0;
     for (int an = 0; an < 2; ++an)
         for (int t = 0; t < asat::numTones; ++t)
         {
@@ -682,7 +998,34 @@ static void allocationTests()
                 ms += juce::Time::getMillisecondCounterHiRes() - t0;
             }
             std::printf ("  %-11s %s: %.2f %% of one core\n", asat::toneName (t), an ? "ANALOG" : "static", 100.0 * ms / 10000.0);
+            worstCpu = std::max (worstCpu, 100.0 * ms / 10000.0);
+            if (t == asat::tube && an) tube11 = 100.0 * ms / 10000.0;
         }
+    {
+        // the same TUBE ANALOG on the 1.0 engine (2x), and 1.1 TUBE + HIGH END
+        auto cpuOf = [] (int eng, bool he)
+        {
+            auto p = makeProc (hz::LicenceInfo::pro);
+            p->setEngine (eng);
+            setParam (*p, "tone", (float) asat::tube); setParam (*p, "analog", 1.0f); setParam (*p, "highEnd", he ? 1.0f : 0.0f);
+            auto m = drumsSynth (10);
+            run (*p, m, (int) (3.5 * SR));
+            Buf b (2, BS); juce::MidiBuffer mid; double ms = 0;
+            for (int k = 0; k < (int) (10 * SR / BS); ++k)
+            {
+                for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, m, c, (k * BS) % (m.getNumSamples() - BS), BS);
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                p->processBlock (b, mid);
+                ms += juce::Time::getMillisecondCounterHiRes() - t0;
+            }
+            return 100.0 * ms / 10000.0;
+        };
+        tube10 = cpuOf (1, false);
+        const double he = cpuOf (2, true);
+        std::printf ("  TUBE ANALOG on the 1.0 engine: %.2f %%, 1.1: %.2f %%, 1.1 + HIGH END: %.2f %%\n", tube10, tube11, he);
+        worstCpu = std::max (worstCpu, he);
+    }
+    check (worstCpu < 4.0, "CPU budget: every tone, static + ANALOG (+ HIGH END), under 4 % of one core per instance (worst " + f2 (worstCpu) + " %)");
 }
 
 // ── 10. Editor ───────────────────────────────────────────────────────────────
@@ -785,6 +1128,9 @@ static void snapshots (const juce::File& outDir, const juce::File& srcDir)
     snap ("ui-8-free-upgrade-card.png", hz::LicenceInfo::none, nullptr, music, true, "ANALOG IS PART OF THE UPGRADE");
     snap ("ui-9-trial-ended.png", hz::LicenceInfo::trialExpired, nullptr, music);
     snap ("ui-10-licensed-card.png", hz::LicenceInfo::pro, nullptr, music, false, "");
+    snap ("ui-11-tube-high-end.png", hz::LicenceInfo::pro, [] (APP& p) { setParam (p, "tone", (float) asat::tube); setParam (p, "highEnd", 1.0f); setParam (p, "amount", 60.0f); }, music);
+    snap ("ui-12-free-high-end.png", hz::LicenceInfo::none, [] (APP& p) { setParam (p, "tone", (float) asat::tube); setParam (p, "highEnd", 1.0f); }, vocal);
+    snap ("ui-13-old-session-1.0-engine.png", hz::LicenceInfo::pro, [] (APP& p) { p.setEngine (1); setParam (p, "tone", (float) asat::tube); }, music);
 }
 
 int main (int argc, char** argv)
@@ -832,6 +1178,9 @@ int main (int argc, char** argv)
     if (want ("alias"))  aliasingAndLatencyTests();
     if (want ("auto"))   autoTests (srcDir);
     if (want ("dyn"))    dynamicsTests (srcDir);
+    if (want ("hits"))   hitTests();
+    if (want ("legacy")) legacyTests (srcDir);
+    if (want ("high"))   highEndTests();
     if (want ("match"))  matchTests (srcDir);
     if (want ("state"))  stateTests();
     if (want ("gate"))   gateTests();

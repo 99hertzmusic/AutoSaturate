@@ -124,7 +124,7 @@ private:
     juce::TextButton learnButton { "LEARN" };
     SatDisplay display;
     juce::OwnedArray<juce::TextButton> toneKeys;
-    ParamKey analogKey, flutterKey, autoKey, matchKey, lowKey, originalKey;
+    ParamKey analogKey, flutterKey, autoKey, matchKey, lowKey, originalKey, highKey;
     Dial amount, drive, mix;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAtt, driveAtt, mixAtt;
     juce::TextButton osButton;

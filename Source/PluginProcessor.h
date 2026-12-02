@@ -11,7 +11,7 @@
 #include "Licence/Licence.h"
 
 // AutoSaturate: the saturator that picks its own drive and always matches the level.
-//  Free: AUTO DRIVE (LEARN + follow), AMOUNT, MATCH, ORIGINAL, oversampling, TAPE + TUBE (clean static curves).
+//  Free: AUTO DRIVE (LEARN + follow), AMOUNT, MATCH, ORIGINAL, oversampling, TAPE + TUBE (clean static curves), HIGH END.
 //  Upgrade (key or 7-day trial): CONSOLE / TRANSFORMER / CLIP, ANALOG (the circuit models), MIX, LOW PROTECT,
 //  manual DRIVE, FLUTTER. The split itself lives in Features.h (asat::gate).
 class AutoSaturateAudioProcessor : public juce::AudioProcessor
@@ -59,10 +59,17 @@ public:
     {
         int tone = asat::tape, os = 2, osChoice = 0;
         bool analog = false, lowProtect = false, manualDrive = false, match = true, original = false, flutter = false;
+        bool highEnd = false;
+        int engine = asat::currentEngine;
         float amount = 0.35f, manualDb = 0.0f, mix = 1.0f;
     };
     Effective resolve (bool up) const;
     Effective resolve() const { return resolve (upgraded.load()); }
+
+    // ── Engine version: 1 = AutoSaturate 1.0 exactly (sessions saved by 1.0), 2 = 1.1 (new instances) ──
+    // Saved in the session as a property of the state ("engine"); a state without it came from 1.0.
+    int getEngine() const { return engineVersion.load(); }
+    void setEngine (int v);                      // message thread: switches + re-learns (UI: oversampling menu)
 
     // ── Learning ────────────────────────────────────────────────────────────
     enum Phase { capturing = 0, analysing, following };
@@ -99,7 +106,8 @@ private:
     std::atomic<float>* pTone = nullptr; std::atomic<float>* pAmount = nullptr; std::atomic<float>* pMatch = nullptr;
     std::atomic<float>* pMix = nullptr; std::atomic<float>* pLowProtect = nullptr; std::atomic<float>* pDriveAuto = nullptr;
     std::atomic<float>* pDrive = nullptr; std::atomic<float>* pAnalog = nullptr; std::atomic<float>* pOs = nullptr;
-    std::atomic<float>* pOriginal = nullptr; std::atomic<float>* pFlutter = nullptr;
+    std::atomic<float>* pOriginal = nullptr; std::atomic<float>* pFlutter = nullptr; std::atomic<float>* pHighEnd = nullptr;
+    std::atomic<int> engineVersion { asat::currentEngine };
 
     double sr = 44100.0;
     int maxBlock = 512;

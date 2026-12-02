@@ -4,6 +4,17 @@
 // engine offline (mono, deterministic) to choose the drive, so what it measures is exactly what plays.
 //
 // Latency is constant whatever the oversampling: every path is padded to the 4x path's latency.
+//
+// Two engines live here. Engine 1 is AutoSaturate 1.0, kept bit-for-bit so 1.0 sessions sound exactly as they did.
+// Engine 2 (1.1, every new instance) is "realer":
+//  - TUBE is two stages: the 12AX7 triode feeding a pentode-style power stage (Models.h). AMOUNT sets how hard the
+//    second stage is hit: low AMOUNT = triode-led smooth 2nd harmonic, high AMOUNT = the pentode's firmer, odd crunch.
+//    The lows are eased into the second stage (frequency-dependent drive: kick and sub stay tight).
+//  - AUTO follows the program level, not every hit: hits inside a 6 dB window of the section's level keep their own
+//    drive, so louder hits crunch more (like hardware), while a real jump in level (quiet intro -> drop) is still caught.
+//  - The tone EQs no longer darken the top (1.0 cut 8-16 kHz by 0.2-1 dB); TUBE gets a slight open top.
+// HIGH END (both engines, off by default): the top is driven harder into the circuit and lifted after it, so it comes
+// out open and saturated rather than just brighter.
 
 #include <juce_dsp/juce_dsp.h>
 #include "Models.h"
@@ -20,13 +31,33 @@ inline const char* toneName (int t)
 
 // AUTO oversampling: what each tone needs at 44.1 / 48 kHz (halved at 88.2 / 96k, none above). CLIP and the analog
 // tape (hysteresis + record pre-emphasis spread a lot of high harmonics) need 4x to keep aliasing under -50 dB.
-inline int autoOversampling (int tone, double fs, bool analog = false)
+inline int autoOversampling (int tone, double fs, bool analog = false, int engine = 1)
 {
-    const int base = (tone == clip || (tone == tape && analog)) ? 4 : 2;
+    // 1.1 TUBE: the power stage's knee spreads high harmonics too (and HIGH END drives the top into it): 4x as well
+    const int base = (tone == clip || (tone == tape && analog) || (tone == tube && engine >= 2)) ? 4 : 2;
     if (fs > 100000.0) return 1;
     if (fs > 50000.0) return std::max (1, base / 2);
     return base;
 }
+
+// What the circuit needs from the settings besides the tone (engine 2 / HIGH END).
+struct ToneOpts
+{
+    int engine = 2;
+    bool highEnd = false;
+    double stage2 = 0.8;   // engine 2 TUBE: how hard the pentode stage is hit (from AMOUNT)
+};
+
+// How hard engine 2's pentode stage is hit at an AMOUNT (0..1). The triode runs at half scale in engine 2, so AUTO's
+// drive lands more on the power stage: at the default, a warm 2nd with the 3rd coming in on the louder hits; at the
+// top, the pentode leads (3rd about level with the 2nd on loud hits, like a driven valve unit).
+inline double tubeStage2Drive (float amount)
+{
+    const double a = juce::jlimit (0.0f, 1.0f, amount);
+    return 1.2 + 8.0 * std::pow (a, 1.25);
+}
+inline constexpr float tubeStage1Scale = 0.5f;
+inline constexpr float tubeInputCal = 0.25f;   // engine 2 TUBE: input level calibration (-12 dB), undone after
 
 // One channel of one tone's circuit at the oversampled rate (pre-emphasis, the model, de-emphasis).
 class ToneChannel
@@ -36,6 +67,14 @@ public:
     {
         fs = osFs;
         tri.prepare (fs);
+        tri2.prepare (fs);
+        pen.prepare (fs);
+        lfPre  = Biquad::lowShelf (fs, 90.0, -5.0, 0.6);    // engine 2 TUBE: lows eased into the pentode stage...
+        lfPost = Biquad::lowShelf (fs, 90.0, 5.0, 0.6);     // ...and given back after it
+        hePre  = Biquad::highShelf (fs, 4200.0, 7.0, 0.6);  // HIGH END: the top hits the circuit harder...
+        hePost = Biquad::highShelf (fs, 4200.0, -7.0, 0.6); // ...and is brought back level after it
+        hePreT  = Biquad::highShelf (fs, 4200.0, 3.0, 0.6); // TAPE already has its record pre-emphasis: a gentler push
+        hePostT = Biquad::highShelf (fs, 4200.0, -3.0, 0.6);
         tapeM.prepare (fs);
         cls.prepare (fs);
         inXfmr.G = 1.5;  inXfmr.prepare (fs, 3.0, 1.6);
@@ -51,12 +90,23 @@ public:
     }
     void reset()
     {
-        tri.reset(); tapeM.reset(); cls.reset(); inXfmr.reset(); xfmr.reset();
+        tri.reset(); tri2.reset(); pen.reset(); tapeM.reset(); cls.reset(); inXfmr.reset(); xfmr.reset();
+        lfPre.reset(); lfPost.reset(); hePre.reset(); hePost.reset(); hePreT.reset(); hePostT.reset();
         tapePre.reset(); tapePost.reset(); xfPre.reset(); xfPost.reset(); hfDet.reset();
         hfEnv.reset(); hfLoss.reset(); hfCount = 0;
     }
 
-    inline float process (float u, int tone, const AnalogState& a)
+    void resetHighEnd() { hePre.reset(); hePost.reset(); hePreT.reset(); hePostT.reset(); }
+
+    inline float process (float u, int tone, const AnalogState& a, const ToneOpts& o)
+    {
+        if (! o.highEnd) return processTone (u, tone, a, o);
+        if (tone == tape) return hePostT.process (processTone (hePreT.process (u), tone, a, o));
+        return hePost.process (processTone (hePre.process (u), tone, a, o));
+    }
+
+private:
+    inline float processTone (float u, int tone, const AnalogState& a, const ToneOpts& o)
     {
         switch (tone)
         {
@@ -74,7 +124,15 @@ public:
                 }
                 return y;
             }
-            case tube: return tri.process (u, a);
+            case tube:
+            {
+                if (o.engine < 2) return tri.process (u, a);
+                // triode (warm 2nd, at half scale) -> push-pull power stage (the odd crunch near its knee).
+                // ANALOG: both stages' bias, grid blocking and sag move with the playing; off: their static curves.
+                // Calibrated so that at 0 dB DRIVE the crunch comes in near 0 dBFS, like a hardware unit at unity.
+                const float y1 = lfPre.process (tri2.process (u * (tubeInputCal * tubeStage1Scale), a) / tubeStage1Scale);
+                return lfPost.process (pen.process (y1, o.stage2, a.on)) * (1.0f / tubeInputCal);
+            }
             case console:
             {
                 const float t = a.on ? inXfmr.process (u, a, 0.02) : u;
@@ -100,10 +158,9 @@ public:
         }
     }
 
-private:
     double fs = 88200.0;
-    Triode tri; TapeHysteresis tapeM; ClassAStage cls; TransformerCore inXfmr, xfmr;
-    Biquad tapePre, tapePost, xfPre, xfPost, hfDet;
+    Triode tri; TriodeHiRes tri2; Pentode pen; TapeHysteresis tapeM; ClassAStage cls; TransformerCore inXfmr, xfmr;
+    Biquad tapePre, tapePost, xfPre, xfPost, hfDet, lfPre, lfPost, hePre, hePost, hePreT, hePostT;
     OnePoleLP hfEnv, hfLoss;
     int hfCount = 0;
 };
@@ -142,7 +199,13 @@ public:
         float probeScale = 1.0f;    // solver: scales the signal into the circuit and back out (tiny = linear reference)
         bool  drift = true, noise = true, flutter = false;
         bool  tolerance = true;     // L/R component tolerance (ANALOG); the solver measures without it
+        int   engine = 2;           // 1 = AutoSaturate 1.0 exactly (old sessions), 2 = 1.1
+        bool  highEnd = false;      // HIGH END
+        float amount = 0.35f;       // AMOUNT 0..1 (engine 2 TUBE: how hard the second stage is hit)
     };
+
+    // Engine 2's AUTO: hits up to this far over the section's level keep their drive (louder hits crunch more).
+    static constexpr float hitWindowDb = 6.0f;
 
     static constexpr float lowProtectHz = 100.0f;
 
@@ -178,10 +241,11 @@ public:
         gainBuf.assign ((size_t) maxN, 1.0f);
         envAtk = (float) std::exp (-1.0 / (0.001 * fs));
         envRel = (float) std::exp (-1.0 / (1.5 * fs));
+        envSlowAtk = (float) std::exp (-1.0 / (0.12 * fs));
         gSmooth = (float) std::exp (-1.0 / (0.005 * fs));
         driftK = (float) (1.0 - std::exp (-64.0 / (4.0 * fs)));
         noiseEnvK = (float) (1.0 - std::exp (-1.0 / (0.05 * fs)));
-        lastTone = -1; lastEq = -1.0f;
+        lastTone = -1; lastEq = -1.0f; lastEqKey = -1;
         reset();
     }
 
@@ -198,7 +262,7 @@ public:
             driftState[c] = 0.0f; driftTarget[c] = 0.0f; nEnv[c] = 0.0f;
         }
         for (auto& g : gainHist) g.reset();
-        env = 0.0f; gCur = -1.0f; driftCount = 0; flutPhase = 0.0; rng = juce::Random (12345);
+        env = 0.0f; envSlow = 0.0f; gCur = -1.0f; driftCount = 0; lastHighEnd = false; flutPhase = 0.0; rng = juce::Random (12345);
     }
 
     int latency() const { return totalLatency; }
@@ -210,6 +274,14 @@ public:
     {
         const int k = s.os >= 4 ? 2 : s.os >= 2 ? 1 : 0;
         updatePostEq (s);
+        if (s.highEnd != lastHighEnd)
+        {
+            lastHighEnd = s.highEnd;
+            for (auto& cc : ch) for (auto& t : cc) t.resetHighEnd();
+        }
+        ToneOpts opts;
+        opts.engine = s.engine; opts.highEnd = s.highEnd; opts.stage2 = tubeStage2Drive (s.amount);
+        const bool e2 = s.engine >= 2;
         const bool tol = s.analog && s.tolerance;
         const float tolDb[2] = { tol ? 0.18f : 0.0f, tol ? -0.18f : 0.0f };   // L/R component tolerance
 
@@ -221,7 +293,15 @@ public:
             for (int c = 0; c < numCh; ++c) a = std::max (a, std::abs (io[c][i]));
             env = a > env ? a + envAtk * (env - a) : a + envRel * (env - a);
             float dDb = s.driveDb;
-            if (s.follow)
+            envSlow = a > envSlow ? a + envSlowAtk * (envSlow - a) : a + envRel * (envSlow - a);   // (kept warm in both engines)
+            if (e2)
+            {
+                // engine 2: follow the section's level (120 ms attack); single hits only get pulled back past the window
+                if (s.follow)
+                    dDb += juce::jlimit (-40.0f, 3.0f, std::min (s.followRefDb - gainToDb (envSlow + 1.0e-6f),
+                                                                  s.followRefDb + hitWindowDb - gainToDb (env + 1.0e-6f)));
+            }
+            else if (s.follow)
                 dDb += juce::jlimit (-40.0f, 3.0f, s.followRefDb - gainToDb (env + 1.0e-6f));   // louder = less drive (at once), quieter = at most +3 dB
             const float gT = dbToGain (dDb);
             gCur = gCur < 0.0f ? gT : gT + gSmooth * (gCur - gT);
@@ -271,7 +351,7 @@ public:
             for (int c = 0; c < numCh; ++c)
             {
                 float* w = work.getWritePointer (c);
-                for (int i = 0; i < n; ++i) w[i] = ch[c][0].process (w[i], s.tone, st[c]);
+                for (int i = 0; i < n; ++i) w[i] = ch[c][0].process (w[i], s.tone, st[c], opts);
             }
         }
         else
@@ -282,7 +362,7 @@ public:
             {
                 float* u = up.getChannelPointer ((size_t) c);
                 const int m = (int) up.getNumSamples();
-                for (int i = 0; i < m; ++i) u[i] = upDelay[c][k].process (ch[c][k].process (u[i], s.tone, st[c]));
+                for (int i = 0; i < m; ++i) u[i] = upDelay[c][k].process (ch[c][k].process (u[i], s.tone, st[c], opts));
             }
             ov.processSamplesDown (blk);
         }
@@ -338,11 +418,31 @@ private:
 
     void updatePostEq (const Settings& s)
     {
-        if (s.tone == lastTone && std::abs (s.eqDepth - lastEq) < 0.01f) return;
-        lastTone = s.tone; lastEq = s.eqDepth;
+        const int key = s.engine * 2 + (s.highEnd ? 1 : 0);
+        if (s.tone == lastTone && key == lastEqKey && std::abs (s.eqDepth - lastEq) < 0.01f) return;
+        lastTone = s.tone; lastEq = s.eqDepth; lastEqKey = key;
         const float d = juce::jlimit (0.0f, 1.0f, s.eqDepth);
         std::array<Biquad, numPost> q;
         for (auto& b : q) b.setIdentity();
+        if (s.highEnd)   // the open top: a gentle lift above ~8 kHz, as much as the tone's AMOUNT depth
+            q[3] = Biquad::highShelf (fs, 8000.0, 1.6 * d, 0.55);
+        if (s.engine >= 2)
+        {
+            // 1.1: no darkening. Tape keeps its head bump; its highs still soften a little when they're hot (that's in the
+            // circuit), but no fixed cut on top of that. Tube gets a slight open top; transformer is flat up top.
+            switch (s.tone)
+            {
+                case tape:        q[0] = Biquad::peak (fs, 55.0, 1.0, 1.1 * d); q[1] = Biquad::peak (fs, 130.0, 1.4, -0.5 * d);
+                                  q[2] = Biquad::highShelf (fs, 10000.0, 0.5 * d, 0.6); break;   // makes up most of the emphasis' HF squash
+                case tube:        q[0] = Biquad::lowShelf (fs, 90.0, 0.3 * d); q[1] = Biquad::highShelf (fs, 10000.0, 0.9 * d, 0.6); break;
+                case console:     q[0] = Biquad::highShelf (fs, 14000.0, 0.6 * d); q[1] = Biquad::lowShelf (fs, 40.0, -0.4 * d); break;
+                case transformer: q[0] = Biquad::lowShelf (fs, 70.0, 0.5 * d); break;
+                default: break;
+            }
+            for (int c = 0; c < 2; ++c)
+                for (int b = 0; b < numPost; ++b) post[c][(size_t) b].copyCoefs (q[(size_t) b]);
+            return;
+        }
         switch (s.tone)
         {
             case tape:        q[0] = Biquad::peak (fs, 55.0, 1.0, 1.1 * d); q[1] = Biquad::peak (fs, 130.0, 1.4, -0.5 * d);
@@ -356,7 +456,7 @@ private:
             for (int b = 0; b < numPost; ++b) post[c][(size_t) b].copyCoefs (q[(size_t) b]);
     }
 
-    static constexpr int numPost = 3, flutterBase = 2;
+    static constexpr int numPost = 4, flutterBase = 2;
     double fs = 44100.0;
     int numCh = 2, maxN = 512, totalLatency = 0;
     int lat[3] = { 0, 0, 0 };
@@ -371,6 +471,7 @@ private:
     juce::AudioBuffer<float> work, lowBuf;
     std::vector<float> gainBuf;
     float env = 0.0f, envAtk = 0.0f, envRel = 0.0f, gSmooth = 0.0f, gCur = -1.0f, lastDrive = 0.0f;
+    float envSlow = 0.0f, envSlowAtk = 0.0f; bool lastHighEnd = false; int lastEqKey = -1;
     float driftState[2] = {}, driftTarget[2] = {}, driftK = 0.0f, nEnv[2] = {}, noiseEnvK = 0.0f;
     int driftCount = 0, lastTone = -1; float lastEq = -1.0f;
     juce::Random rng { 12345 };

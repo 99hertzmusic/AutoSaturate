@@ -52,6 +52,10 @@ inline constexpr float ceilingCrestDb[numSources] = { 1.5f, 1.5f, 1.4f, 0.8f, 1.
 // Per tone: tape adds its harmonics more gently than the measure suggests (hysteresis, soft knee), so it aims a little
 // higher to be heard at the same AMOUNT. The ceilings above still apply (the tests check every tone).
 inline constexpr float toneTargetOffsetDb[numTones] = { 3.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+// 1.1 (engine 2): TUBE aims 1.5 dB higher (1.0 was judged a touch too polite; still under every ceiling). The extra
+// comes in as 3rd harmonic on the louder hits rather than more of the same everywhere.
+inline constexpr float toneTargetOffsetDb2[numTones] = { 3.0f, 1.5f, 0.0f, 0.0f, 0.0f };
+inline constexpr int currentEngine = 2;   // new instances; sessions saved by 1.0 keep engine 1
 
 // AMOUNT (0..1) -> target. 0 = nothing, the default = the table above, the top = properly driven.
 inline Target targetFor (int source, float amount)
@@ -68,7 +72,7 @@ inline Target targetFor (int source, float amount)
 
 // ── THE FREE / UPGRADE SPLIT ──────────────────────────────────────────────────
 // true = needs the upgrade (licence key or 7-day trial). false = free.
-// Always free: AUTO DRIVE + LEARN, AMOUNT, MATCH, ORIGINAL (A/B), oversampling, the meters, TAPE + TUBE.
+// Always free: AUTO DRIVE + LEARN, AMOUNT, MATCH, ORIGINAL (A/B), oversampling, the meters, TAPE + TUBE, HIGH END.
 namespace gate
 {
     inline constexpr bool upgradeTone[numTones] = {
@@ -83,6 +87,7 @@ namespace gate
     inline constexpr bool upgradeManualDrive= true;   // free: AUTO
     inline constexpr bool upgradeAnalog     = true;   // free: off (the clean static curve)
     inline constexpr bool upgradeFlutter    = true;   // free: off
+    inline constexpr bool upgradeHighEnd    = false;  // HIGH END is free (1.1): it's the open top everyone asked for
 
     inline bool toneAllowed (int t, bool up)    { return up || ! upgradeTone[t >= 0 && t < numTones ? t : 0]; }
     inline int  effectiveTone (int t, bool up)  { return toneAllowed (t, up) ? t : (int) tape; }

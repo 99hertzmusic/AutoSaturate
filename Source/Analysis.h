@@ -42,6 +42,7 @@ struct SolveRequest
 {
     int tone = tape; bool analog = false; float amount = 0.35f; bool lowProtect = false;
     bool manualDrive = false; float manualDb = 0.0f; int os = 2;
+    int engine = 2; bool highEnd = false;   // 1 = the 1.0 engine (old sessions)
     float guessDb = 1000.0f;   // a previous answer (narrows the search), 1000 = none
 };
 

@@ -41,6 +41,8 @@ AutoSaturateAudioProcessor::AutoSaturateAudioProcessor()
     pOs         = apvts.getRawParameterValue ("oversampling");
     pOriginal   = apvts.getRawParameterValue ("original");
     pFlutter    = apvts.getRawParameterValue ("flutter");
+    pHighEnd    = apvts.getRawParameterValue ("highEnd");
+    apvts.state.setProperty ("engine", asat::currentEngine, nullptr);
     for (auto& a : scopeIn) a.store (0.0f);
     for (auto& a : scopeOut) a.store (0.0f);
 
@@ -78,6 +80,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoSaturateAudioProcessor::
     l.add (std::make_unique<AudioParameterChoice> (id ("oversampling"), "Oversampling", StringArray { "Auto", "Off", "2x", "4x" }, 0));
     l.add (std::make_unique<AudioParameterBool> (id ("original"), "Original", false));
     l.add (std::make_unique<AudioParameterBool> (id ("flutter"), "Flutter", false));
+    l.add (std::make_unique<AudioParameterBool> (id ("highEnd"), "High end", false));   // 1.1 (appended)
     return l;
 }
 
@@ -107,8 +110,10 @@ AutoSaturateAudioProcessor::Effective AutoSaturateAudioProcessor::resolve (bool 
     e.analog      = (up || ! upgradeAnalog) && pAnalog->load() > 0.5f;
     e.flutter     = (up || ! upgradeFlutter) && pFlutter->load() > 0.5f && e.tone == asat::tape && e.analog;
     e.original    = pOriginal->load() > 0.5f;
+    e.highEnd     = (up || ! upgradeHighEnd) && pHighEnd->load() > 0.5f;
+    e.engine      = engineVersion.load();
     e.osChoice    = juce::jlimit (0, 3, (int) pOs->load());
-    e.os          = e.osChoice == 0 ? asat::autoOversampling (e.tone, sr, e.analog) : e.osChoice == 1 ? 1 : e.osChoice == 2 ? 2 : 4;
+    e.os          = e.osChoice == 0 ? asat::autoOversampling (e.tone, sr, e.analog, e.engine) : e.osChoice == 1 ? 1 : e.osChoice == 2 ? 2 : 4;
     return e;
 }
 
@@ -117,6 +122,7 @@ asat::SolveRequest AutoSaturateAudioProcessor::requestFor (const Effective& e) c
     asat::SolveRequest r;
     r.tone = e.tone; r.analog = e.analog; r.amount = e.amount; r.lowProtect = e.lowProtect;
     r.manualDrive = e.manualDrive; r.manualDb = e.manualDb; r.os = e.os;
+    r.engine = e.engine; r.highEnd = e.highEnd;
     return r;
 }
 
@@ -124,7 +130,8 @@ juce::String AutoSaturateAudioProcessor::settingsKey (const Effective& e) const
 {
     return juce::String (e.tone) + "|" + juce::String ((int) e.analog) + "|" + juce::String (juce::roundToInt (e.amount * 200.0f)) + "|"
          + juce::String ((int) e.lowProtect) + "|" + juce::String ((int) e.manualDrive) + "|"
-         + (e.manualDrive ? juce::String (juce::roundToInt (e.manualDb * 10.0f)) : juce::String()) + "|" + juce::String (e.os);
+         + (e.manualDrive ? juce::String (juce::roundToInt (e.manualDb * 10.0f)) : juce::String()) + "|" + juce::String (e.os)
+         + "|e" + juce::String (e.engine) + (e.highEnd ? "h" : "");
 }
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
@@ -363,7 +370,8 @@ void AutoSaturateAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Glide the learned values (a re-check never jumps; a new LEARN or a settings change moves at once, behind a fade).
     if (! glideInit && L.valid) { driveAt0 = L.driveDb + L.refDb; refDb = L.refDb; baseDrive = L.driveDb; matchLearned = L.matchDb; matchCur = L.matchDb; glideInit = true; }
     const bool settingsChanged = runningInit && (e.tone != running.tone || e.os != running.os || e.analog != running.analog
-                                                 || e.lowProtect != running.lowProtect || e.flutter != running.flutter);
+                                                 || e.lowProtect != running.lowProtect || e.flutter != running.flutter
+                                                 || e.highEnd != running.highEnd || e.engine != running.engine);
     if (! runningInit) { running = e; runningInit = true; }
     if (settingsChanged && ! switching) switching = true;
     if (L.valid)
@@ -394,6 +402,7 @@ void AutoSaturateAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Wet
     asat::Engine::Settings s;
     s.tone = running.tone; s.analog = running.analog; s.os = running.os; s.lowProtect = running.lowProtect; s.flutter = running.flutter;
+    s.engine = running.engine; s.highEnd = running.highEnd; s.amount = e.amount;
     s.follow = ! e.manualDrive; s.driveDb = e.manualDrive ? e.manualDb : baseDrive; s.followRefDb = refDb;
     s.eqDepth = juce::jlimit (0.0f, 1.0f, e.amount / (asat::defaultAmount / 100.0f));
     if (e.amount < 0.005f && ! e.manualDrive) s.driveDb = -30.0f;
@@ -470,6 +479,7 @@ void AutoSaturateAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 void AutoSaturateAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.setProperty ("engine", engineVersion.load(), nullptr);
     state.removeChild (state.getChildWithName ("Learned"), nullptr);
     state.appendChild (getLearned().toTree(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
@@ -483,6 +493,10 @@ void AutoSaturateAudioProcessor::setStateInformation (const void* data, int size
     const auto learnedTree = tree.getChildWithName ("Learned");
     const auto l = asat::Learned::fromTree (learnedTree);
     tree.removeChild (learnedTree, nullptr);
+    // No "engine" in the state = saved by 1.0: it keeps the 1.0 engine, so it sounds exactly as it did.
+    const int eng = juce::jlimit (1, asat::currentEngine, (int) tree.getProperty ("engine", 1));
+    tree.setProperty ("engine", eng, nullptr);
+    engineVersion.store (eng);
     apvts.replaceState (tree);
 
     // A saved, learned session comes back exactly as it was: it never re-learns by itself (it does keep following).
@@ -496,6 +510,16 @@ void AutoSaturateAudioProcessor::setStateInformation (const void* data, int size
     else         { phase.store (capturing); }
     captureReset.store (true);
     captureReady.store (false);
+}
+
+void AutoSaturateAudioProcessor::setEngine (int v)
+{
+    v = juce::jlimit (1, asat::currentEngine, v);
+    if (v == engineVersion.load()) return;
+    engineVersion.store (v);
+    apvts.state.setProperty ("engine", v, nullptr);
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+    requestLearn();   // the engines follow the level differently: hear the sound again
 }
 
 juce::AudioProcessorEditor* AutoSaturateAudioProcessor::createEditor() { return new AutoSaturateAudioProcessorEditor (*this); }

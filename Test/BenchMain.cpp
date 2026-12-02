@@ -184,6 +184,55 @@ int main (int argc, char** argv)
                 }
         return 0;
     }
+    if (mode == "dbg")
+    {
+        const double fs = 44100;
+        const int levels[] = { -12, -6, -15, -3, -9, -18, -6, -12, 0, -9, -15, -3, -6, -12, -9, 0 };
+        const int hop = (int) fs / 4; std::vector<float> x ((size_t) hop * 16, 0.0f);
+        for (int h = 0; h < 16; ++h) for (int i = 0; i < hop; ++i) { const double t = i / fs; x[(size_t) (h * hop + i)] = (float) (std::sin (2 * kPi * 220 * t) * std::exp (-t * 9) * std::min (1.0, t / 0.002) * std::pow (10.0, levels[h] / 20.0)); }
+        for (int eng : { 1, 2 }) for (int an = 0; an < 2; ++an) for (int fol = 0; fol < 2; ++fol)
+        {
+            std::printf ("e%d %s follow %d:", eng, an ? "ANALOG" : "static", fol);
+            for (float d : { -30.0f, -20.0f, -10.0f, 0.0f, 10.0f })
+            {
+                Engine::Settings s; s.tone = tube; s.analog = an; s.follow = fol; s.followRefDb = -10.5f; s.driveDb = d; s.os = 4; s.engine = eng; s.amount = 0.35f;
+                float cl = 0; const float a = addedEnergyDb (x, fs, s, &cl);
+                std::printf ("  %+3.0f: %6.1f", d, a);
+            }
+            std::printf ("\n");
+        }
+        return 0;
+    }
+    if (mode == "profile")
+    {
+        // 1 kHz (and 100 Hz) at -18..+6 dBFS, fixed drive 0 dB, like scripts/bench: H2 / H3 per AMOUNT, engine 1 vs 2
+        const double fs = 44100;
+        const int tone = argc > 2 ? juce::String (argv[2]).getIntValue() : (int) tube;
+        const bool he = argc > 3 && juce::String (argv[3]) == "he";
+        for (int eng : { 1, 2 })
+            for (int an = 0; an < 2; ++an)
+                for (float amt : { 0.2f, 0.35f, 0.6f, 0.8f, 1.0f })
+                {
+                    if (eng == 1 && amt != 0.35f) continue;
+                    std::printf ("e%d %s amt %3.0f%%:", eng, an ? "ANALOG" : "static", amt * 100);
+                    for (double f0 : { 1000.0 })
+                        for (float lvl : { -18.0f, -12.0f, -6.0f, 0.0f, 6.0f })
+                        {
+                            Engine::Settings s; s.tone = tone; s.analog = an; s.follow = false; s.driveDb = 0; s.os = autoOversampling (tone, fs, an, eng);
+                            s.drift = s.noise = false; s.tolerance = false; s.engine = eng; s.amount = amt; s.highEnd = he; s.eqDepth = 1;
+                            const size_t n = (size_t) (0.6 * fs), skip = (size_t) (0.3 * fs);
+                            std::vector<float> x (n);
+                            const float a = dbToGain (lvl);
+                            for (size_t i = 0; i < n; ++i) x[i] = a * (float) std::sin (2 * kPi * f0 * (double) i / fs);
+                            auto y = renderWet (x, fs, s);
+                            double h[6] {};
+                            for (int k = 1; k < 6; ++k) { double re = 0, im = 0; for (size_t i = skip; i < n; ++i) { const double ph = 2 * kPi * f0 * k * (double) i / fs; re += y[i] * std::sin (ph); im += y[i] * std::cos (ph); } h[k] = std::sqrt (re * re + im * im); }
+                            std::printf (" |%+3.0f: %4.0f/%4.0f (%+3.0f)", lvl, 20 * std::log10 (h[2] / h[1] + 1e-9), 20 * std::log10 (h[3] / h[1] + 1e-9), 20 * std::log10 (h[2] / h[3] + 1e-9));
+                        }
+                    std::printf ("\n");
+                }
+        return 0;
+    }
     // harm: one tone per level through the wet path (drive 0, no follow)
     const double fs = 44100;
     for (int an = 0; an < 2; ++an)

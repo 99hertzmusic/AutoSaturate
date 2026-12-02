@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
 
-project(AutoSaturate VERSION 1.0.0)
+project(AutoSaturate VERSION 1.1.0)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(AUTOSAT_COPY_PLUGIN_AFTER_BUILD "Copy built plugins into local plug-in folders" OFF)
@@ -83,7 +83,7 @@ if(AUTOSAT_BUILD_TEST)
     juce_add_console_app(AutoSaturateTest PRODUCT_NAME "AutoSaturateTest")
     target_sources(AutoSaturateTest PRIVATE Test/Main.cpp ${AUTOSAT_SOURCES})
     target_compile_definitions(AutoSaturateTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
-        AUTOSAT_TEST=1 JucePlugin_VersionString="1.0.0" JucePlugin_Name="AutoSaturate" JUCE_MODAL_LOOPS_PERMITTED=1)
+        AUTOSAT_TEST=1 JucePlugin_VersionString="1.1.0" JucePlugin_Name="AutoSaturate" JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_features(AutoSaturateTest PRIVATE cxx_std_17)
     target_link_libraries(AutoSaturateTest PRIVATE AutoSaturateData juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
 endif()
