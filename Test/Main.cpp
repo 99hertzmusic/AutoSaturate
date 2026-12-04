@@ -572,7 +572,8 @@ static void autoTests (const juce::File& srcDir)
             mono = mono && r.added > prev - 0.5; prev = r.added;
         }
         check (mono, "AMOUNT up = more harmonics, every step");
-        check (prev > -22.0, "the top of AMOUNT is properly driven (" + f1 (prev) + " dB added)");
+        // 1.1.1 (Sam: "the top just smashes it into distortion"): driven, but capped near -24 dB, not the old -12..-17
+        check (prev > -31.0 && prev < -21.0, "the top of AMOUNT is driven but not smashed (" + f1 (prev) + " dB added, want -31..-21)");
     }
 }
 

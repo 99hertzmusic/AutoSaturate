@@ -404,7 +404,8 @@ void AutoSaturateAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     s.tone = running.tone; s.analog = running.analog; s.os = running.os; s.lowProtect = running.lowProtect; s.flutter = running.flutter;
     s.engine = running.engine; s.highEnd = running.highEnd; s.amount = e.amount;
     s.follow = ! e.manualDrive; s.driveDb = e.manualDrive ? e.manualDb : baseDrive; s.followRefDb = refDb;
-    s.eqDepth = juce::jlimit (0.0f, 1.0f, e.amount / (asat::defaultAmount / 100.0f));
+    s.eqDepth = asat::eqDepthFor (e.amount, running.engine);
+    s.density = asat::densityFor (e.amount, running.engine);
     if (e.amount < 0.005f && ! e.manualDrive) s.driveDb = -30.0f;
     const bool active = L.valid || e.manualDrive;
     float* io[2] = { buffer.getWritePointer (0), buffer.getWritePointer (numCh > 1 ? 1 : 0) };

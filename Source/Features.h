@@ -58,17 +58,39 @@ inline constexpr float toneTargetOffsetDb2[numTones] = { 3.0f, 1.5f, 0.0f, 0.0f,
 inline constexpr int currentEngine = 2;   // new instances; sessions saved by 1.0 keep engine 1
 
 // AMOUNT (0..1) -> target. 0 = nothing, the default = the table above, the top = properly driven.
-inline Target targetFor (int source, float amount)
+// 1.1.1 (engine 2), Sam 4 Dec: "the top just smashes it into distortion, and the default isn't noticeable like HG-2".
+// Measured: HG-2 default adds about what our default adds (-36 vs -38 dB on a mix); what makes it obvious is density
+// (crest -0.6 dB) and a broad presence lift (+0.7 dB 2-12 kHz). So above the default AMOUNT, engine 2 now grows the
+// character (tone EQ + density) and lets the distortion rise only to a driven-but-musical -24 dB, not the old -12.
+inline constexpr float maxAddedDb2 = -24.0f;
+inline Target targetFor (int source, float amount, int engine = 2)
 {
     const auto d = defaultTarget[juce::jlimit (0, numSources - 1, source)];
     const float a = juce::jlimit (0.0f, 1.0f, amount), a0 = defaultAmount / 100.0f;
     Target t;
+    if (engine >= 2 && a > a0)
+    {
+        t.addedDb = juce::jmin (maxAddedDb2, d.addedDb + 10.0f * (a - a0) / (1.0f - a0));
+        t.addedDb = juce::jmax (t.addedDb, d.addedDb);   // a source already near the cap keeps its default
+        t.crestDb = d.crestDb * (1.0f + 2.0f * (a - a0) / (1.0f - a0));
+        return t;
+    }
     if (a <= a0) t.addedDb = d.addedDb - 30.0f * (1.0f - a / a0);
     else if (a <= 0.7f) t.addedDb = d.addedDb + 9.0f * (a - a0) / (0.7f - a0);
     else t.addedDb = (d.addedDb + 9.0f) + (-12.0f - (d.addedDb + 9.0f)) * (a - 0.7f) / 0.3f;
     t.crestDb = d.crestDb * (a <= a0 ? juce::jmax (0.2f, a / a0) : 1.0f + 7.0f * (a - a0) / (1.0f - a0));
     return t;
 }
+
+// Tone EQ depth for an AMOUNT: engine 1 stops at the default; engine 2 keeps growing to the top (about 2.9x the default).
+inline float eqDepthFor (float amount, int engine)
+{
+    const float d = juce::jmax (0.0f, amount) / (defaultAmount / 100.0f);
+    return engine >= 2 ? juce::jlimit (0.0f, 100.0f / defaultAmount, d) : juce::jlimit (0.0f, 1.0f, d);
+}
+// Engine 2 density (a clean, slow "glue" on the peaks over the section's level): 0 at AMOUNT 0, ratio ~1.1 at the
+// default (crest about -0.5 dB, HG-2 default is -0.4..-0.7), ~1.5 at the top.
+inline float densityFor (float amount, int engine) { return engine >= 2 ? 0.30f * juce::jlimit (0.0f, 1.0f, amount) : 0.0f; }
 
 // ── THE FREE / UPGRADE SPLIT ──────────────────────────────────────────────────
 // true = needs the upgrade (licence key or 7-day trial). false = free.

@@ -53,8 +53,10 @@ struct ToneOpts
 // top, the pentode leads (3rd about level with the 2nd on loud hits, like a driven valve unit).
 inline double tubeStage2Drive (float amount)
 {
-    const double a = juce::jlimit (0.0f, 1.0f, amount);
-    return 1.2 + 8.0 * std::pow (a, 1.25);
+    const double a = juce::jlimit (0.0f, 1.0f, amount), a0 = 0.35;
+    if (a <= a0) return 1.2 + 8.0 * std::pow (a, 1.25);
+    // 1.1.1: above the default the power stage is pushed more gently (the top was all pentode crunch)
+    return 1.2 + 8.0 * std::pow (a0, 1.25) + 3.0 * (a - a0) / (1.0 - a0);
 }
 inline constexpr float tubeStage1Scale = 0.5f;
 inline constexpr float tubeInputCal = 0.25f;   // engine 2 TUBE: input level calibration (-12 dB), undone after
@@ -202,6 +204,7 @@ public:
         int   engine = 2;           // 1 = AutoSaturate 1.0 exactly (old sessions), 2 = 1.1
         bool  highEnd = false;      // HIGH END
         float amount = 0.35f;       // AMOUNT 0..1 (engine 2 TUBE: how hard the second stage is hit)
+        float density = 0.0f;       // 1.1.1 engine 2: peak glue (dB of gain reduction per dB over the section level)
     };
 
     // Engine 2's AUTO: hits up to this far over the section's level keep their drive (louder hits crunch more).
@@ -245,6 +248,8 @@ public:
         gSmooth = (float) std::exp (-1.0 / (0.005 * fs));
         driftK = (float) (1.0 - std::exp (-64.0 / (4.0 * fs)));
         noiseEnvK = (float) (1.0 - std::exp (-1.0 / (0.05 * fs)));
+        dAtk = (float) std::exp (-1.0 / (0.010 * fs)); dRel = (float) std::exp (-1.0 / (0.120 * fs));
+        dRefK = (float) (1.0 - std::exp (-1.0 / (1.0 * fs)));
         lastTone = -1; lastEq = -1.0f; lastEqKey = -1;
         reset();
     }
@@ -262,7 +267,7 @@ public:
             driftState[c] = 0.0f; driftTarget[c] = 0.0f; nEnv[c] = 0.0f;
         }
         for (auto& g : gainHist) g.reset();
-        env = 0.0f; envSlow = 0.0f; gCur = -1.0f; driftCount = 0; lastHighEnd = false; flutPhase = 0.0; rng = juce::Random (12345);
+        env = 0.0f; envSlow = 0.0f; gCur = -1.0f; dEnv = 0.0f; dRef = 0.0f; driftCount = 0; lastHighEnd = false; flutPhase = 0.0; rng = juce::Random (12345);
     }
 
     int latency() const { return totalLatency; }
@@ -390,6 +395,24 @@ public:
                 io[c][i] = y;
             }
         }
+
+        // 5. density (1.1.1, engine 2): peaks over the section's level are eased down a little, stereo-linked and
+        //    slow enough to keep the click of a hit (10 ms attack, 120 ms release), so the sound gets thicker / glued
+        //    the way a valve unit does, without more distortion. MATCH makes the level up.
+        if (s.density > 0.0f)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                float a = 0.0f;
+                for (int c = 0; c < numCh; ++c) a = std::max (a, io[c][i] * io[c][i]);
+                dEnv = a > dEnv ? a + dAtk * (dEnv - a) : a + dRel * (dEnv - a);
+                dRef += dRefK * (dEnv - dRef);
+                const float over = 10.0f * std::log10 ((dEnv + 1.0e-12f) / (dRef + 1.0e-12f));
+                const float g = over > 0.0f ? dbToGain (-s.density * over) : 1.0f;
+                for (int c = 0; c < numCh; ++c) io[c][i] *= g;
+            }
+        }
+        else { dEnv = 0.0f; dRef = 0.0f; }
     }
 
 private:
@@ -421,7 +444,7 @@ private:
         const int key = s.engine * 2 + (s.highEnd ? 1 : 0);
         if (s.tone == lastTone && key == lastEqKey && std::abs (s.eqDepth - lastEq) < 0.01f) return;
         lastTone = s.tone; lastEq = s.eqDepth; lastEqKey = key;
-        const float d = juce::jlimit (0.0f, 1.0f, s.eqDepth);
+        const float d = juce::jlimit (0.0f, s.engine >= 2 ? 3.0f : 1.0f, s.eqDepth);
         std::array<Biquad, numPost> q;
         for (auto& b : q) b.setIdentity();
         if (s.highEnd)   // the open top: a gentle lift above ~8 kHz, as much as the tone's AMOUNT depth
@@ -433,8 +456,11 @@ private:
             switch (s.tone)
             {
                 case tape:        q[0] = Biquad::peak (fs, 55.0, 1.0, 1.1 * d); q[1] = Biquad::peak (fs, 130.0, 1.4, -0.5 * d);
-                                  q[2] = Biquad::highShelf (fs, 10000.0, 0.5 * d, 0.6); break;   // makes up most of the emphasis' HF squash
-                case tube:        q[0] = Biquad::lowShelf (fs, 90.0, 0.3 * d); q[1] = Biquad::highShelf (fs, 10000.0, 0.9 * d, 0.6); break;
+                                  q[2] = Biquad::highShelf (fs, 10000.0, 0.5 * d, 0.6);   // makes up most of the emphasis' HF squash
+                                  if (! s.highEnd) q[3] = Biquad::highShelf (fs, 3000.0, 0.35 * d, 0.5); break;   // 1.1.1: a little presence
+                // 1.1.1: + a broad presence lift from ~2.5 kHz (HG-2 default: +0.7 dB across 2-12 kHz), growing with AMOUNT
+                case tube:        q[0] = Biquad::lowShelf (fs, 90.0, 0.3 * d); q[1] = Biquad::highShelf (fs, 10000.0, 0.9 * std::min (d, 1.6f), 0.6);
+                                  q[2] = Biquad::highShelf (fs, 2500.0, 0.6 * d, 0.5); break;
                 case console:     q[0] = Biquad::highShelf (fs, 14000.0, 0.6 * d); q[1] = Biquad::lowShelf (fs, 40.0, -0.4 * d); break;
                 case transformer: q[0] = Biquad::lowShelf (fs, 70.0, 0.5 * d); break;
                 default: break;
@@ -475,5 +501,6 @@ private:
     float driftState[2] = {}, driftTarget[2] = {}, driftK = 0.0f, nEnv[2] = {}, noiseEnvK = 0.0f;
     int driftCount = 0, lastTone = -1; float lastEq = -1.0f;
     juce::Random rng { 12345 };
+    float dEnv = 0.0f, dRef = 0.0f, dAtk = 0.0f, dRel = 0.0f, dRefK = 0.0f;
 };
 } // namespace asat

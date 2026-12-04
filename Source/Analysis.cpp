@@ -369,13 +369,13 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
     }
     L.refDb = referenceLevel (x, ch, fs, r.engine);
 
-    auto tgt = targetFor (L.source, r.amount);
+    auto tgt = targetFor (L.source, r.amount, r.engine);
     if (r.amount > 0.005f) tgt.addedDb += (r.engine >= 2 ? toneTargetOffsetDb2 : toneTargetOffsetDb)[juce::jlimit (0, numTones - 1, r.tone)];
     L.targetDb = tgt.addedDb;
     Engine::Settings s;
     s.tone = r.tone; s.analog = r.analog; s.lowProtect = r.lowProtect; s.os = r.os;
     s.follow = ! r.manualDrive; s.followRefDb = L.refDb;
-    s.eqDepth = juce::jlimit (0.0f, 1.0f, r.amount / (defaultAmount / 100.0f));
+    s.eqDepth = eqDepthFor (r.amount, r.engine);
     s.drift = s.noise = s.flutter = false; s.tolerance = false;
     s.engine = r.engine; s.highEnd = r.highEnd; s.amount = r.amount;
 
