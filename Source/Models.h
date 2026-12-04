@@ -289,7 +289,10 @@ public:
 
 private:
     // normalised: supply 1, cutoff at vg = -3, bias at -1.15, the knee reached near vg = -0.35
-    static constexpr double vb = -1.15, Vco = 3.0, R = 0.205, Vk = 0.11, W = 0.07, imb = 0.06;
+    static constexpr double vb = -1.15, Vco = 3.0, R = 0.205, Vk = 0.11, W = 0.07;
+public:
+    static inline double imb = 0.2;    // A/B imbalance: how much even harmonic the push-pull keeps (1.1.1: 0.06 -> 0.2)
+private:
     static constexpr int N = 2048;
     static constexpr double gMin = -6.0, gMax = 1.5, kMin = -10.0, kMax = 10.0;
     struct Tables { std::array<double, N + 1> ip {}, kn {}; };

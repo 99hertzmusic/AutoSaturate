@@ -344,7 +344,10 @@ static void harmonicTests()
                 d2[an][li] = h[2] - h[3];
             }
         std::printf ("  TUBE 2nd-minus-3rd: static %.1f -> %.1f dB, ANALOG %.1f -> %.1f dB (0 -> +12 dB drive)\n", d2[0][0], d2[0][1], d2[1][0], d2[1][1]);
-        check (d2[1][1] > d2[0][1], "TUBE ANALOG keeps more 2nd harmonic when pushed than the static curve (bias shift)");
+        // 1.1.1: the static power stage now keeps more 2nd on its own (HG-2 balance); ANALOG's grid blocking / bias
+        // shift still moves the balance when pushed, which is what this checks.
+        check (std::abs (d2[1][1] - d2[0][1]) > 2.0, "TUBE ANALOG's harmonic balance moves when pushed vs the static curve (bias shift, "
+               + f1 (d2[1][1] - d2[0][1]) + " dB)");
     }
 }
 
@@ -436,7 +439,8 @@ static void aliasingAndLatencyTests()
         }
         return 10 * std::log10 (al / (h1 + 1e-30) + 1e-20);
     };
-    const double off = aliasDb (1), x2 = aliasDb (2), x4 = aliasDb (3);
+    // 1.1.1: the high guard eases the top into the circuit by 8 dB, so the 9.5 kHz test tone is pushed 8 dB more
+    const double off = aliasDb (1, asat::clip, 17.0f), x2 = aliasDb (2, asat::clip, 17.0f), x4 = aliasDb (3, asat::clip, 17.0f);
     {
         // analog TAPE on AUTO (4x): the hysteresis spreads the most harmonics
         auto p = makeProc (hz::LicenceInfo::pro);

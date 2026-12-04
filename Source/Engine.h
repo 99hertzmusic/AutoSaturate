@@ -58,7 +58,11 @@ inline double tubeStage2Drive (float amount)
     // 1.1.1: above the default the power stage is pushed more gently (the top was all pentode crunch)
     return 1.2 + 8.0 * std::pow (a0, 1.25) + 3.0 * (a - a0) / (1.0 - a0);
 }
-inline constexpr float tubeStage1Scale = 0.5f;
+inline float tubeStage1Scale = 0.5f;
+// 1.1.1 (Sam: "HG-2 is clearer in the hi / hi-mids"): the power stage is hit 40 % less hard and keeps more even
+// harmonic, so a loud hit is H2 -34 / H3 -38 / H7 -82 (HG-2: -36 / -40 / -69) instead of H3 -24 / H7 -50 (the
+// odd, high-order fizz in the hi-mids). AUTO still sets the overall amount. (bench: AutoSaturateBench tubeh)
+inline double tubeStage2Mul = 0.6;
 inline constexpr float tubeInputCal = 0.25f;   // engine 2 TUBE: input level calibration (-12 dB), undone after
 
 // One channel of one tone's circuit at the oversampled rate (pre-emphasis, the model, de-emphasis).
@@ -236,6 +240,7 @@ public:
             lowDelay[c].prepare (totalLatency);
             lp1[c] = Biquad::lowPass (fs, lowProtectHz); lp2[c] = lp1[c];
             dc[c].set (fs, 6.0);
+            emPre[c] = Biquad::highShelf (fs, 3000.0, -hiGuardDb, 0.6); emPost[c] = Biquad::highShelf (fs, 3000.0, hiGuardDb, 0.6);
             flut[c].assign (64, 0.0f);
         }
         for (int k = 0; k < 3; ++k) gainHist[k].prepare (lat[k], 1.0f);   // gains start at unity (never 1/0)
@@ -248,7 +253,7 @@ public:
         gSmooth = (float) std::exp (-1.0 / (0.005 * fs));
         driftK = (float) (1.0 - std::exp (-64.0 / (4.0 * fs)));
         noiseEnvK = (float) (1.0 - std::exp (-1.0 / (0.05 * fs)));
-        dAtk = (float) std::exp (-1.0 / (0.010 * fs)); dRel = (float) std::exp (-1.0 / (0.120 * fs));
+        dAtk = (float) std::exp (-1.0 / (0.025 * fs)); dRel = (float) std::exp (-1.0 / (0.250 * fs));
         dRefK = (float) (1.0 - std::exp (-1.0 / (1.0 * fs)));
         lastTone = -1; lastEq = -1.0f; lastEqKey = -1;
         reset();
@@ -261,7 +266,7 @@ public:
         for (int c = 0; c < 2; ++c)
         {
             for (int k = 0; k < 3; ++k) { ch[c][k].reset(); pad[c][k].reset(); upDelay[c][k].reset(); }
-            lowDelay[c].reset(); lp1[c].reset(); lp2[c].reset(); dc[c].reset();
+            lowDelay[c].reset(); lp1[c].reset(); lp2[c].reset(); dc[c].reset(); emPre[c].reset(); emPost[c].reset();
             for (auto& b : post[c]) b.reset();
             std::fill (flut[c].begin(), flut[c].end(), 0.0f); flutPos[c] = 0;
             driftState[c] = 0.0f; driftTarget[c] = 0.0f; nEnv[c] = 0.0f;
@@ -285,8 +290,17 @@ public:
             for (auto& cc : ch) for (auto& t : cc) t.resetHighEnd();
         }
         ToneOpts opts;
-        opts.engine = s.engine; opts.highEnd = s.highEnd; opts.stage2 = tubeStage2Drive (s.amount);
+        opts.engine = s.engine; opts.highEnd = s.highEnd; opts.stage2 = tubeStage2Drive (s.amount) * tubeStage2Mul;
         const bool e2 = s.engine >= 2;
+        // 1.1.1 high guard (engine 2, not with HIGH END, which drives the top on purpose): HG-2 keeps its highs clean
+        // (-32..-38 dB added above 2 kHz on drums, ours was -22..-27) and puts the grit in the low-mids. A -8 dB shelf
+        // from ~3 kHz before the circuit and its exact inverse after (RBJ shelves at +-g are reciprocal) does the same.
+        const bool hiGuard = e2 && ! s.highEnd;
+        if (hiGuard != lastHiGuard)
+        {
+            lastHiGuard = hiGuard;
+            for (int c = 0; c < 2; ++c) { emPre[c].reset(); emPost[c].reset(); }
+        }
         const bool tol = s.analog && s.tolerance;
         const float tolDb[2] = { tol ? 0.18f : 0.0f, tol ? -0.18f : 0.0f };   // L/R component tolerance
 
@@ -324,6 +338,7 @@ public:
                 float x = io[c][i];
                 if (s.lowProtect) { const float l = lp2[c].process (lp1[c].process (x)); lo[i] = l; x -= l; }
                 else { lp2[c].process (lp1[c].process (x)); lo[i] = 0.0f; }   // keep the filters warm
+                if (hiGuard) x = emPre[c].process (x);   // 1.1.1: the highs go into the circuit quieter (undone after)
                 w[i] = x * gainBuf[(size_t) i] * dbToGainFast (tolDb[c]) * s.probeScale;
             }
         }
@@ -384,6 +399,7 @@ public:
             {
                 float y = pad[c][k].process (w[i] * gainBuf[(size_t) i] * inv * untol);
                 y = dc[c].process (y);
+                if (hiGuard) y = emPost[c].process (y);
                 y = flutterTap (c, y, s.flutter && s.analog && s.tone == tape);
                 y += lowDelay[c].process (lo[i]);
                 for (int b = 0; b < numPost; ++b) y = post[c][(size_t) b].process (y);
@@ -397,7 +413,7 @@ public:
         }
 
         // 5. density (1.1.1, engine 2): peaks over the section's level are eased down a little, stereo-linked and
-        //    slow enough to keep the click of a hit (10 ms attack, 120 ms release), so the sound gets thicker / glued
+        //    slow enough to keep the click of a hit and not buzz (25 ms attack, 250 ms release), so the sound gets thicker / glued
         //    the way a valve unit does, without more distortion. MATCH makes the level up.
         if (s.density > 0.0f)
         {
@@ -457,10 +473,11 @@ private:
             {
                 case tape:        q[0] = Biquad::peak (fs, 55.0, 1.0, 1.1 * d); q[1] = Biquad::peak (fs, 130.0, 1.4, -0.5 * d);
                                   q[2] = Biquad::highShelf (fs, 10000.0, 0.5 * d, 0.6);   // makes up most of the emphasis' HF squash
-                                  if (! s.highEnd) q[3] = Biquad::highShelf (fs, 3000.0, 0.35 * d, 0.5); break;   // 1.1.1: a little presence
+                                  if (! s.highEnd) q[3] = Biquad::peak (fs, 5500.0, 0.6, 0.45 * d); break;   // 1.1.1: a little presence
                 // 1.1.1: + a broad presence lift from ~2.5 kHz (HG-2 default: +0.7 dB across 2-12 kHz), growing with AMOUNT
-                case tube:        q[0] = Biquad::lowShelf (fs, 90.0, 0.3 * d); q[1] = Biquad::highShelf (fs, 10000.0, 0.9 * std::min (d, 1.6f), 0.6);
-                                  q[2] = Biquad::highShelf (fs, 2500.0, 0.6 * d, 0.5); break;
+                // HG-2 shape: a broad presence bump (2-12 kHz, most at 5-8 kHz) that's flat again by 15 kHz, not more air
+                case tube:        q[0] = Biquad::lowShelf (fs, 90.0, 0.3 * d); q[1] = Biquad::highShelf (fs, 10000.0, 0.3 * std::min (d, 1.0f), 0.6);
+                                  q[2] = Biquad::peak (fs, 6000.0, 0.55, 0.75 * d); break;
                 case console:     q[0] = Biquad::highShelf (fs, 14000.0, 0.6 * d); q[1] = Biquad::lowShelf (fs, 40.0, -0.4 * d); break;
                 case transformer: q[0] = Biquad::lowShelf (fs, 70.0, 0.5 * d); break;
                 default: break;
@@ -502,5 +519,7 @@ private:
     int driftCount = 0, lastTone = -1; float lastEq = -1.0f;
     juce::Random rng { 12345 };
     float dEnv = 0.0f, dRef = 0.0f, dAtk = 0.0f, dRel = 0.0f, dRefK = 0.0f;
+    static constexpr double hiGuardDb = 8.0;
+    Biquad emPre[2], emPost[2]; bool lastHiGuard = false;
 };
 } // namespace asat

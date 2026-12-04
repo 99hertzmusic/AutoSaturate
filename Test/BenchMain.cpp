@@ -54,6 +54,32 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const juce::String mode = argc > 1 ? juce::String (argv[1]) : "harm";
+    if (mode == "tubeh")   // engine 2 TUBE harmonics H2..H9 of 200 Hz at -18/-9/-3 dBFS, drive 0 and +6; env S1 S2 IMB AMT
+    {
+        if (auto* v = std::getenv ("S1"))  tubeStage1Scale = (float) std::atof (v);
+        if (auto* v = std::getenv ("S2"))  tubeStage2Mul = std::atof (v);
+        if (auto* v = std::getenv ("IMB")) Pentode::imb = std::atof (v);
+        const float amt = std::getenv ("AMT") ? (float) std::atof (std::getenv ("AMT")) : 0.35f;
+        const double fs = 44100; const int n = (int) fs;
+        for (float drv : { 0.0f, 6.0f })
+            for (float lvl : { -18.0f, -9.0f, -3.0f })
+            {
+                Engine e; e.prepare (fs, 1024, 1);
+                Engine::Settings s; s.tone = tube; s.engine = 2; s.follow = false; s.driveDb = drv; s.os = 4; s.eqDepth = 0; s.amount = amt;
+                s.analog = false; s.drift = s.noise = false; s.tolerance = false;
+                std::vector<float> x ((size_t) n);
+                for (int i = 0; i < n; ++i) x[(size_t) i] = dbToGain (lvl) * (float) std::sin (2 * kPi * 200.0 * i / fs);
+                for (int p = 0; p < n; p += 1024) { float* io[1] = { x.data() + p }; e.process (io, std::min (1024, n - p), s); }
+                const int N = 16384; juce::dsp::FFT fft (14); std::vector<float> b ((size_t) N * 2, 0.0f);
+                for (int i = 0; i < N; ++i) b[(size_t) i] = x[(size_t) (n - N + i)] * (0.5f - 0.5f * std::cos (2.0f * (float) kPi * i / N));
+                fft.performFrequencyOnlyForwardTransform (b.data());
+                auto H = [&] (int h) { const int k = (int) std::lround (h * 200.0 * N / fs); float m = 0; for (int d = -3; d <= 3; ++d) m = std::max (m, b[(size_t) (k + d)]); return m; };
+                std::printf ("drive %+2.0f  %4.0f dBFS:", drv, lvl);
+                double hi = 0; for (int h = 2; h <= 15; ++h) { const double r = H (h) / H (1); if (h <= 9) std::printf (" %5.0f", 20 * std::log10 (r + 1e-12)); if (h >= 5) hi += r * r; }
+                std::printf ("  | H5+ %5.1f\n", 10 * std::log10 (hi + 1e-20));
+            }
+        return 0;
+    }
     if (mode == "classify")   // one line per file: source + features (no solve). Files from argv, or "@list.txt"
     {
         juce::StringArray files;

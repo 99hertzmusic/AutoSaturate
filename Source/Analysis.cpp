@@ -371,6 +371,10 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
 
     auto tgt = targetFor (L.source, r.amount, r.engine);
     if (r.amount > 0.005f) tgt.addedDb += (r.engine >= 2 ? toneTargetOffsetDb2 : toneTargetOffsetDb)[juce::jlimit (0, numTones - 1, r.tone)];
+    // 1.1.1: full drum loops now read as DRUMS (they used to land on MIX / BASS, 3-5 dB gentler). On a drum loop the kick
+    // carries most of the energy, so an overall target lets the hats and snare get gritty: HG-2's default sits at -38 dB
+    // on the same loop. Engine 2 aims 3 dB lower on drums.
+    if (r.engine >= 2 && L.source == drums) tgt.addedDb -= 3.0f;
     L.targetDb = tgt.addedDb;
     Engine::Settings s;
     s.tone = r.tone; s.analog = r.analog; s.lowProtect = r.lowProtect; s.os = r.os;
