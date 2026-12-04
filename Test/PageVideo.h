@@ -1,6 +1,6 @@
 // AutoSaturate sales-page video (Sam, 2 Dec 2026): 1920x1080 30 fps, the real editor full frame + one caption line.
 // Included by Test/Main.cpp (uses its makeProc / setParam / readWav). Run:
-//   AutoSaturateTest demo <outdir> <sources dir with mix.wav, bass.wav, vocal.wav>
+//   AutoSaturateTest demo <outdir> <sources dir with mix.wav, drums.wav, bass.wav>
 // (scripts/video/make_sources.py builds those from 99 Hertz pack audio.) Every step is a real action on the real
 // editor (offscreen); the audio is the processor's own output for the same frames, split at each event so a change
 // lands on the sample it happens at. LEARN solves run on this thread between blocks (deterministic).
@@ -70,7 +70,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
 
     // the three sources (99 Hertz pack audio, see scripts/video/make_sources.py)
     struct Src { const char* file; const char* shown; Buf b; };
-    Src srcs[] = { { "mix.wav", "TECH HOUSE MIX", {} }, { "bass.wav", "BASS LOOP", {} }, { "vocal.wav", "VOCAL", {} } };
+    Src srcs[] = { { "mix.wav", "TECH HOUSE MIX", {} }, { "drums.wav", "DRUM LOOP", {} }, { "bass.wav", "BASS LOOP", {} } };
     for (auto& s : srcs)
     {
         s.b = readWav (srcDir.getChildFile (s.file), 60.0);
@@ -97,36 +97,40 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     auto centreOf = [ed] (juce::Component* c) { return ed->getLocalArea (c, c->getLocalBounds()).getCentre(); };
     const juce::Point<int> ledPt (893, 333), levelPt (796, 76);   // HEARD: <source> on the screen / the LED's LEVEL MATCHED
 
-    // ── Sam's story (2 Dec): mix -> AUTO DRIVE learns -> ORIGINAL A/B (same level) -> TAPE, TUBE -> AMOUNT up (hit by hit)
-    //    -> HIGH END -> a bass and a vocal, LEARN each time. Changes land on the mix's bar lines (130 BPM).
+    // ── Story v2 (Sam, 4 Dec: "turn it down at first, it's not obvious what it's doing"; the TTS vocal is out):
+    //    mix with AMOUNT at 0 (clean) -> AUTO DRIVE learns -> AMOUNT slowly up to 90 % so you hear it grow -> ORIGINAL A/B
+    //    at that strong setting (same level) -> TUBE -> HIGH END -> a drum loop and a bass, LEARN each time.
+    //    Changes land on the mix's bar lines (130 BPM).
     const double bpm = 130.0, bar = 4.0 * 60.0 / bpm, td = 0.6;
     auto B = [=] (double b) { return td + b * bar; };
     int cur = -1; int pos = 0;            // playing source, read position
     juce::String playing;
     auto play = [&] (int s) { cur = s; pos = 0; playing = srcs[s].shown; };
     auto click = [] (juce::Button* b) { if (b != nullptr && b->onClick) b->onClick(); };
-    const float amountFrom = asat::defaultAmount, amountTo = 85.0f;
-    const double dragAt = B (11.5), dragLen = 1.3;
+    const float amountFrom = 0.0f, amountTo = 90.0f;
+    const double dragAt = B (4.0), dragLen = 3.0 * bar;
+    const float dragPx = 120.0f;
+    setParam (*p, "amount", amountFrom);
 
     std::vector<Ev> ev;
-    ev.push_back ({ 0.0, nullptr, nullptr, false, nullptr, "Put it on a mix and press play." });
+    ev.push_back ({ 0.0, nullptr, nullptr, false, nullptr, "A mix with no saturation. Press play." });
     ev.push_back ({ td, [&] { play (0); }, nullptr, false, nullptr, {} });
-    ev.push_back ({ td + 1.0, nullptr, [&] { return centreOf (learnB); }, false, nullptr, "AUTO DRIVE listens, then sets itself." });
-    ev.push_back ({ B (2.6), nullptr, [&] { return ledPt; }, false, nullptr, {} });
-    ev.push_back ({ B (4.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "ORIGINAL on: the mix without it." });
-    ev.push_back ({ B (5.0) - 0.02, [&] { setParam (*p, "original", 0.0f); }, [&] { return centreOf (origB); }, true, origB, "ORIGINAL off: warmer, and the same level." });
-    ev.push_back ({ B (6.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "Same level both ways. Only the colour changes." });
-    ev.push_back ({ B (6.5), nullptr, [&] { return levelPt; }, false, nullptr, {} });
-    ev.push_back ({ B (7.0) - 0.02, [&] { setParam (*p, "original", 0.0f); }, [&] { return centreOf (origB); }, true, origB, {} });
-    ev.push_back ({ B (8.0) - 0.02, [&] { click (tapeB); }, [&] { return centreOf (tapeB); }, true, tapeB, "TAPE: round and soft." });
-    ev.push_back ({ B (9.5) - 0.02, [&] { click (tubeB); }, [&] { return centreOf (tubeB); }, true, tubeB, "TUBE: thicker, with more bite." });
-    ev.push_back ({ dragAt, nullptr, [&] { return centreOf (amountDial); }, true, nullptr, "AMOUNT up: the loud hits crunch, hit by hit." });
+    ev.push_back ({ td + 1.0, nullptr, [&] { return centreOf (learnB); }, false, nullptr, "AUTO DRIVE listens to it first." });
+    ev.push_back ({ B (2.6), nullptr, [&] { return centreOf (amountDial); }, false, nullptr, "AMOUNT is at 0. This is the plain mix." });
+    ev.push_back ({ dragAt, nullptr, [&] { return centreOf (amountDial); }, true, nullptr, "Now turn AMOUNT up. Listen to it get thicker." });
+    ev.push_back ({ B (7.0) + 0.2, nullptr, nullptr, false, nullptr, "90 %. Warm, thick, and no louder." });
+    ev.push_back ({ B (8.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "ORIGINAL: without it. Thinner." });
+    ev.push_back ({ B (9.0) - 0.02, [&] { setParam (*p, "original", 0.0f); }, [&] { return centreOf (origB); }, true, origB, "With it. Same level, only the sound changes." });
+    ev.push_back ({ B (10.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "Without..." });
+    ev.push_back ({ B (11.0) - 0.02, [&] { setParam (*p, "original", 0.0f); }, [&] { return centreOf (origB); }, true, origB, "...with." });
+    ev.push_back ({ B (11.5), nullptr, [&] { return levelPt; }, false, nullptr, {} });
+    ev.push_back ({ B (12.0) - 0.02, [&] { click (tubeB); }, [&] { return centreOf (tubeB); }, true, tubeB, "TUBE: more bite." });
     ev.push_back ({ B (13.5) - 0.02, [&] { setParam (*p, "highEnd", 1.0f); }, [&] { return centreOf (highB); }, true, highB, "HIGH END: the top opens up." });
-    ev.push_back ({ B (15.0) - 0.02, [&] { play (1); }, nullptr, false, nullptr, "Now a bass. Press LEARN." });
+    ev.push_back ({ B (15.0) - 0.02, [&] { play (1); }, nullptr, false, nullptr, "Now a drum loop. Press LEARN." });
     ev.push_back ({ B (15.0) + 0.3, [&] { click (learnB); }, [&] { return centreOf (learnB); }, true, learnB, {} });
-    // The "it hears ..." captions land when LEARN has actually finished (a vocal with gaps takes longer than 3 s),
-    // the vocal starts on the next bar line 2 s after the bass is learned, and the video ends 3.5 s after the vocal is.
-    int waiting = -1;   // 1 = bass LEARN running, 2 = vocal LEARN running
+    // The "it hears ..." captions land when LEARN has actually finished; the next source starts on the bar line after
+    // the drums are learned + 2 s, and the video ends 4 s after the bass is learned.
+    int waiting = -1;   // 1 = drums LEARN running, 2 = bass LEARN running
     double endT = 70.0;
     auto sortRest = [&] (size_t from) { std::sort (ev.begin() + (long) from, ev.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; }); };
     ev.back().act = [&] { click (learnB); waiting = 1; };
@@ -134,15 +138,15 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     {
         if (waiting == 1)
         {
-            ev.push_back ({ now, nullptr, [&] { return ledPt; }, false, nullptr, "It hears a bass and sets the drive." });
-            const double v = B (std::ceil (((now + 2.0) - td) / bar));
-            ev.push_back ({ v - 0.02, [&] { play (2); }, nullptr, false, nullptr, "Now a vocal. LEARN again." });
+            ev.push_back ({ now, nullptr, [&] { return ledPt; }, false, nullptr, "It hears drums and sets the drive." });
+            const double v = B (std::ceil (((now + 2.5) - td) / bar));
+            ev.push_back ({ v - 0.02, [&] { play (2); }, nullptr, false, nullptr, "Now a bass. LEARN again." });
             ev.push_back ({ v + 0.3, [&] { click (learnB); waiting = 2; }, [&] { return centreOf (learnB); }, true, learnB, {} });
         }
         else
         {
-            ev.push_back ({ now, nullptr, [&] { return ledPt; }, false, nullptr, "It hears a vocal. Same level, more life." });
-            endT = now + 3.5;
+            ev.push_back ({ now, nullptr, [&] { return ledPt; }, false, nullptr, "It hears a bass. Same level, more weight." });
+            endT = now + 4.0;
         }
         waiting = -1;
         sortRest (nextIdx);
@@ -181,7 +185,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
                 else   // AMOUNT: press on the dial and drag up
                 {
                     const float k = ease ((float) ((t - dragAt) / dragLen));
-                    from = pt + juce::Point<float> (0.0f, -70.0f * k);
+                    from = pt + juce::Point<float> (0.0f, -dragPx * k);
                     if (t < dragAt + dragLen + 0.1) pressAmt = 1.0f;
                 }
                 fromT = e.t;
@@ -203,6 +207,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
         const double t0 = (double) f / fps, t1 = (double) (f + 1) / fps;
         if (t0 >= dragAt && t0 <= dragAt + dragLen + 0.05)
             setParam (*p, "amount", amountFrom + (amountTo - amountFrom) * ease ((float) ((t0 - dragAt) / dragLen)));
+        else if (t0 > dragAt + dragLen + 0.05 && t0 < dragAt + dragLen + 0.1) setParam (*p, "amount", amountTo);
         int done = 0;
         while (done < spf)
         {
@@ -291,7 +296,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
         if (w) w->writeFromAudioSampleBuffer (dryAll, 0, all.getNumSamples());
     }
     const auto L = p->getLearned();
-    timeline << "sources: mix / bass / vocal; last LEARN heard " << (L.valid ? asat::sourceName (L.source) : "-") << "\n";
+    timeline << "sources: mix / drums / bass; last LEARN heard " << (L.valid ? asat::sourceName (L.source) : "-") << "\n";
     dir.getChildFile ("timeline.txt").replaceWithText (timeline);
     std::printf ("%s", timeline.toRawUTF8());
     const float peak = all.getMagnitude (0, all.getNumSamples());

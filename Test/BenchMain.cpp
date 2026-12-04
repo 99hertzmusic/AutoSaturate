@@ -54,6 +54,29 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const juce::String mode = argc > 1 ? juce::String (argv[1]) : "harm";
+    if (mode == "classify")   // one line per file: source + features (no solve). Files from argv, or "@list.txt"
+    {
+        juce::StringArray files;
+        for (int a = 2; a < argc; ++a)
+        {
+            const juce::String s = juce::String::fromUTF8 (argv[a]);
+            if (s.startsWith ("@")) files.addLines (juce::File (s.substring (1)).loadFileAsString());
+            else files.add (s);
+        }
+        files.removeEmptyStrings();
+        for (auto& path : files)
+        {
+            double fs = 44100; auto x = readInterleaved (juce::File (path), fs);
+            if (x.empty()) continue;
+            size_t start = 0; while (start * 2 < x.size() && std::abs (x[start * 2]) < 0.003f) ++start;
+            std::vector<float> cap (x.begin() + (long) start * 2, x.begin() + (long) std::min (x.size(), (start + (size_t) (learnSeconds * fs)) * 2));
+            if (cap.size() < 2000) continue;
+            auto f = measureFeatures (cap, 2, fs);
+            std::printf ("%-11s crest %5.1f low %.2f hi %.4f depth %4.0f cen %5.0f ons %4.1f perc %.2f | %s\n", sourceName (classify (f)), f.crestDb, f.lowFrac, f.hiFrac,
+                         f.envDepthDb, f.centroidHz, f.onsetsPerSec, f.hitShareAbove, juce::File (path).getFileName().toRawUTF8());
+        }
+        return 0;
+    }
     if (mode == "learn")
     {
         for (int a = 2; a < argc; ++a)

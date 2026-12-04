@@ -18,6 +18,7 @@ struct SourceFeatures
     float peakDb = -100, rmsDb = -100, crestDb = 0, lowFrac = 0, centroidHz = 0, onsetsPerSec = 0, width = 0, loudDb = -100;
     float hiFrac = 0;     // energy above 3 kHz
     float envDepthDb = 0; // 90th vs 10th percentile of the 10 ms level (deep = hits with gaps, e.g. a kick)
+    float hitShareAbove = 0; // share of the energy above 150 Hz that is hits, not held notes (HPSS; drum loops ~0.7+)
 };
 
 struct Learned
@@ -48,7 +49,7 @@ struct SolveRequest
 
 // Features + source type of interleaved audio.
 SourceFeatures measureFeatures (const std::vector<float>& interleaved, int ch, double fs);
-int classify (const SourceFeatures& f);
+int classify (const SourceFeatures& f, int engine = 2);   // engine 1 = 1.0's rules exactly (old sessions)
 
 // The full LEARN: features (unless `known` is given), source type, drive, match gain, harmonics.
 Learned solve (const std::vector<float>& interleaved, int ch, double fs, const SolveRequest& r,

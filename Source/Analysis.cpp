@@ -86,6 +86,48 @@ static float crestOf (const std::vector<float>& x, size_t from)
     return 20.0f * std::log10 ((pk + 1.0e-9f) / (float) (rms + 1.0e-12));
 }
 
+// Share of the energy above `aboveHz` that is percussive: harmonic / percussive split by median filters on the
+// spectrogram (held notes are smooth across time, hits are smooth across frequency). Ported from AutoFind 1.1.1.
+// Above 150 Hz on purpose: a kick's long low body reads as "held" and hides that a full drum loop is all hits.
+static float hitShareAbove (const std::vector<float>& x, double rate, double aboveHz = 150.0)
+{
+    const int order = 10, N = 1 << order, hop = N / 2, bins = N / 2;
+    const int frames = (int) x.size() / hop - 3;
+    if (frames < 20) return 0.0f;
+    const int F = std::min (frames, (int) (20.0 * rate / hop));
+    juce::dsp::FFT fft (order);
+    std::vector<float> win ((size_t) N), buf ((size_t) N * 2);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = (float) (0.5 - 0.5 * std::cos (2.0 * kPi * i / N));
+    const int b0 = std::max (1, (int) std::ceil (aboveHz * N / rate)), b1 = std::min (bins - 1, (int) (16000.0 * N / rate));
+    std::vector<float> S ((size_t) F * bins);
+    for (int f = 0; f < F; ++f)
+    {
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        for (int i = 0; i < N && f * hop + i < (int) x.size(); ++i) buf[(size_t) i] = x[(size_t) (f * hop + i)] * win[(size_t) i];
+        fft.performFrequencyOnlyForwardTransform (buf.data(), true);
+        std::copy (buf.begin(), buf.begin() + bins, S.begin() + (size_t) f * bins);
+    }
+    const int kh = 8, kp = 8;
+    float tmp[17];
+    double pE = 0, tE = 0;
+    for (int f = 0; f < F; ++f)
+        for (int b = b0; b <= b1; ++b)
+        {
+            int n = 0;
+            for (int d = -kh; d <= kh; ++d) tmp[n++] = S[(size_t) std::clamp (f + d, 0, F - 1) * bins + (size_t) b];
+            std::nth_element (tmp, tmp + n / 2, tmp + n);
+            const double H = tmp[n / 2];
+            n = 0;
+            for (int d = -kp; d <= kp; ++d) tmp[n++] = S[(size_t) f * bins + (size_t) std::clamp (b + d, 1, bins - 1)];
+            std::nth_element (tmp, tmp + n / 2, tmp + n);
+            const double P = tmp[n / 2];
+            const double X = S[(size_t) f * bins + (size_t) b], e = X * X;
+            tE += e;
+            if (H * H + P * P > 0) pE += e * (P * P) / (H * H + P * P);
+        }
+    return tE > 0 ? (float) (pE / tE) : 0.0f;
+}
+
 // ── Features ──────────────────────────────────────────────────────────────────
 SourceFeatures measureFeatures (const std::vector<float>& x, int ch, double fs)
 {
@@ -191,12 +233,19 @@ SourceFeatures measureFeatures (const std::vector<float>& x, int ch, double fs)
         f.onsetsPerSec = (float) (onsets / (n / fs));
     }
     f.loudDb = (float) kWeightedDb (m, fs);
+    f.hitShareAbove = hitShareAbove (m, fs);
     return f;
 }
 
-int classify (const SourceFeatures& f)
+int classify (const SourceFeatures& f, int engine)
 {
     const bool broadband = f.hiFrac > 0.004f && f.lowFrac > 0.08f;   // lows and highs together: a mix
+    // Full drum loops (1.1.1): a kick's low body put them under BASS / MIX / LOUD MASTER. Above 150 Hz a drum loop is
+    // nearly all hits, and its level drops between them (mixes and masters stay under ~15 dB of depth).
+    // Tuned on 150 Splice drum loops 45 -> 116 (the rest are mostly kick-only loops -> KICK / SUB, and builds),
+    // House Drums Vol 1 8/12 -> 12/12; 35 cuts of Sam's own tracks, bass, vocal and synth loops: 1 more call (a reese bass).
+    if (engine >= 2 && f.hitShareAbove >= 0.55f && f.envDepthDb >= 20.0f && f.onsetsPerSec >= 1.5f && f.hiFrac > 0.004f)            return drums;
+    if (engine >= 2 && f.lowFrac < 0.2f && f.hitShareAbove >= 0.65f && f.envDepthDb >= 20.0f && f.onsetsPerSec >= 2.0f)             return drums;   // snare / clap builds
     if (broadband && f.crestDb < 10.5f && f.loudDb > -12.0f)                               return master;
     if (broadband && f.lowFrac < 0.85f && f.envDepthDb < 30.0f)                            return mix;
     if (f.lowFrac > 0.40f && f.envDepthDb >= 12.0f && f.onsetsPerSec <= 4.5f && f.hiFrac < 0.004f) return kick;   // hits with gaps, a few a second
@@ -301,7 +350,7 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
 {
     Learned L;
     if (known != nullptr) { L.f = known->f; L.source = known->source; }
-    else { L.f = measureFeatures (x, ch, fs); L.source = classify (L.f); }
+    else { L.f = measureFeatures (x, ch, fs); L.source = classify (L.f, r.engine); }
     if (L.f.peakDb < silenceDb) return L;
 
     // the loudest 3 s

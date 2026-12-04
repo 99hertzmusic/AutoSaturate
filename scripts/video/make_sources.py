@@ -3,7 +3,7 @@
   mix.wav   = House Drums Volume 1 "Full Loop 1 - 128" (resampled to 130 BPM) + Deep Minimal Tech House One-Shots & Loops
               Vol. 1 "BASS LOOP - CLASSIC - Am - 130 BPM - BUMP" + "SYNTH LOOP - KELP - Am - 130 BPM - LIGHTNESS", 4 bars
   bass.wav  = that bass loop on its own
-  vocal.wav = take-me-higher, our own VocalMaker vocal (AutoChop/Test/vocals)
+  drums.wav = that House Drums full loop on its own (4 bars, 130 BPM)
 Usage: make_sources.py <out dir>   (needs soundfile, numpy, scipy, pyloudnorm). Audio is never committed."""
 import os, sys
 import numpy as np, soundfile as sf, pyloudnorm as pyln
@@ -13,7 +13,6 @@ SR = 44100
 PRODUCTS = os.path.expanduser("~/Desktop/Business/Products/")
 HD = PRODUCTS + "House Drums Volume 1/Loops/Full Loops/"
 DM = PRODUCTS + "Deep Minimal Tech House One-Shots & Loops Vol. 1/Loops/"
-VOCAL = os.path.expanduser("~/Desktop/Business/Plugins/AutoChop/Test/vocals/take-me-higher_128bpm.wav")
 
 def load(p):
     x, sr = sf.read(p, always_2d=True)
@@ -35,6 +34,6 @@ drums = np.tile(drums, (3, 1))[:n]
 drums = np.pad(drums, ((0, n - len(drums)), (0, 0)))
 synth = np.tile(synth, (2, 1))[:n]
 mix = peak_to(loud(drums, -17) + loud(bass, -20) + loud(synth, -22))
-for name, x in (("mix", mix), ("bass", peak_to(bass)), ("vocal", peak_to(load(VOCAL)))):
+for name, x in (("mix", mix), ("bass", peak_to(bass)), ("drums", peak_to(drums))):
     sf.write(os.path.join(out, name + ".wav"), x.astype(np.float32), SR, subtype="FLOAT")
     print(name, f"{len(x) / SR:.2f} s", f"{m.integrated_loudness(x):.1f} LUFS")

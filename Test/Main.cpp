@@ -1137,7 +1137,88 @@ static void snapshots (const juce::File& outDir, const juce::File& srcDir)
     snap ("ui-13-old-session-1.0-engine.png", hz::LicenceInfo::pro, [] (APP& p) { p.setEngine (1); setParam (p, "tone", (float) asat::tube); }, music);
 }
 
+// ── Guide pictures (99hertz.com/autosaturate-guide) ──────────────────────────
+//   AutoSaturateTest guide <outdir>
+// The real editor after LEARN on a synthetic drums + bass + pad mix (no sample audio), licensed with no e-mail on screen.
+static void guideShots (const juce::File& outDir)
+{
+    std::printf ("\n== guide pictures ==\n");
+    outDir.createDirectory();
+    Buf music; { auto d = drumsSynth (8), b = bassSynth (8), pd = padSynth (8); music = mixOf ({ &d, &b, &pd }); }
+    auto shot = [&] (const char* name, int licKind, std::function<void (APP&)> setup, bool showPanel)
+    {
+        auto p = makeProc (licKind);
+        { hz::LicenceInfo li; li.kind = (hz::LicenceInfo::Kind) licKind; p->setLicenceInfo (li); }
+        if (setup) setup (*p);
+        run (*p, music, (int) (4.0 * SR));
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        for (int i = 0; i < 70; ++i)
+        {
+            if (auto* t = dynamic_cast<juce::Timer*> (ed.get())) t->timerCallback();
+            Buf part (2, (int) (SR / 30));
+            for (int c = 0; c < 2; ++c) part.copyFrom (c, 0, music, c, ((int) (4.0 * SR) + i * (int) (SR / 30)) % (music.getNumSamples() - (int) (SR / 30)), (int) (SR / 30));
+            run (*p, part, part.getNumSamples());
+        }
+        if (showPanel)
+            for (auto* c : ed->getChildren())
+                if (auto* pp = dynamic_cast<ProPanel*> (c)) pp->show ({});
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        juce::FileOutputStream fo (outDir.getChildFile (name));
+        fo.setPosition (0); fo.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, fo);
+        std::printf ("  %s\n", name);
+    };
+    shot ("guide-main.png", hz::LicenceInfo::pro, [] (APP& p) { setParam (p, "tone", (float) asat::tape); }, false);
+    shot ("guide-tube-high.png", hz::LicenceInfo::pro, [] (APP& p) { setParam (p, "tone", (float) asat::tube); setParam (p, "highEnd", 1.0f); setParam (p, "amount", 60.0f); }, false);
+    shot ("guide-manual.png", hz::LicenceInfo::pro, [] (APP& p)
+    {
+        setParam (p, "tone", (float) asat::console); setParam (p, "driveAuto", 0.0f); setParam (p, "drive", 8.0f);
+        setParam (p, "mix", 60.0f); setParam (p, "lowProtect", 1.0f);
+    }, false);
+    shot ("guide-panel.png", hz::LicenceInfo::none, nullptr, true);
+    shot ("guide-free.png", hz::LicenceInfo::none, nullptr, false);
+}
+
 #include "PageVideo.h"
+
+
+// 1.1.1: full drum loops (kick + hats + claps) read as DRUMS, not BASS / MIX; old (engine 1) sessions keep 1.0's call.
+// Uses House Drums Volume 1 (our own pack) when it's on this machine; a synthetic full loop always.
+static void drumLoopTests()
+{
+    std::printf ("\n== Full drum loops read as DRUMS (1.1.1) ==\n");
+    auto toVec = [] (const Buf& b) { std::vector<float> v ((size_t) b.getNumSamples() * 2);
+        for (int i = 0; i < b.getNumSamples(); ++i) { v[(size_t) i * 2] = b.getSample (0, i); v[(size_t) i * 2 + 1] = b.getSample (juce::jmin (1, b.getNumChannels() - 1), i); } return v; };
+    {   // synthetic: 128 BPM four-to-the-floor 55 Hz kick with a long body, off-beat hats, a clap on 2 and 4
+        const int n = (int) (8.0 * SR); Buf b (2, n); b.clear();
+        const double beat = 60.0 / 128.0; juce::Random rng (7);
+        for (int k = 0; k * beat < 8.0; ++k)
+        {
+            const int s0 = (int) (k * beat * SR);
+            for (int i = 0; i < (int) (0.35 * SR) && s0 + i < n; ++i)
+            {   const double t = i / SR; const float v = (float) (0.9 * std::exp (-t * 9.0) * std::sin (2 * asat::kPi * (55.0 + 120.0 * std::exp (-t * 40.0)) * t));
+                b.addSample (0, s0 + i, v); b.addSample (1, s0 + i, v); }
+            const int h0 = s0 + (int) (0.5 * beat * SR);
+            for (int i = 0; i < (int) (0.05 * SR) && h0 + i < n; ++i)
+            {   const float v = 0.25f * (float) std::exp (-i / SR * 80.0) * (rng.nextFloat() * 2 - 1); b.addSample (0, h0 + i, v); b.addSample (1, h0 + i, v); }
+            if (k % 2 == 1)
+                for (int i = 0; i < (int) (0.15 * SR) && s0 + i < n; ++i)
+                {   const float v = 0.4f * (float) std::exp (-i / SR * 25.0) * (rng.nextFloat() * 2 - 1); b.addSample (0, s0 + i, v); b.addSample (1, s0 + i, v); }
+        }
+        // a hat-band highpass isn't needed: white-noise hats + claps have plenty above 3 kHz
+        const auto f = asat::measureFeatures (toVec (b), 2, SR);
+        check (asat::classify (f, 2) == asat::drums, juce::String ("synthetic full drum loop -> ") + asat::sourceName (asat::classify (f, 2))
+               + " (hits above 150 Hz " + juce::String (f.hitShareAbove, 2) + ", depth " + juce::String (f.envDepthDb, 0) + " dB)");
+    }
+    const juce::File dir (juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Desktop/Business/Products/House Drums Volume 1/Loops/Full Loops"));
+    if (! dir.isDirectory()) { std::printf ("  (House Drums Volume 1 not on this machine: real loops skipped)\n"); return; }
+    for (auto& fl : dir.findChildFiles (juce::File::findFiles, false, "*.wav"))
+    {
+        const auto v = toVec (readWav (fl, 20.0));
+        const auto f = asat::measureFeatures (v, 2, SR);
+        check (asat::classify (f, 2) == asat::drums, fl.getFileName() + " -> " + asat::sourceName (asat::classify (f, 2)));
+    }
+}
 
 int main (int argc, char** argv)
 {
@@ -1145,6 +1226,7 @@ int main (int argc, char** argv)
     const juce::String mode = argc > 1 ? juce::String (argv[1]) : juce::String();
     const juce::File srcDir (hztest::env ("AUTOSAT_SOURCES").isNotEmpty() ? hztest::env ("AUTOSAT_SOURCES") : juce::String ("/nonexistent"));
     if (mode == "demo" && argc > 3) { pageVideo (juce::File (juce::String (argv[2])), juce::File (juce::String (argv[3]))); return failures == 0 ? 0 : 1; }
+    if (mode == "guide" && argc > 2) { guideShots (juce::File (juce::String (argv[2]))); return 0; }
     if (mode == "ui" && argc > 2) { const juce::File d { juce::String (argv[2]) }; d.createDirectory(); snapshots (d, srcDir); return 0; }
     if (mode == "hostsim" && argc > 4)
     {
@@ -1188,6 +1270,7 @@ int main (int argc, char** argv)
     if (want ("hits"))   hitTests();
     if (want ("legacy")) legacyTests (srcDir);
     if (want ("high"))   highEndTests();
+    if (want ("drumloop")) drumLoopTests();
     if (want ("match"))  matchTests (srcDir);
     if (want ("state"))  stateTests();
     if (want ("gate"))   gateTests();
