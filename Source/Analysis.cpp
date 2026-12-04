@@ -382,6 +382,11 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
     s.eqDepth = eqDepthFor (r.amount, r.engine);
     s.drift = s.noise = s.flutter = false; s.tolerance = false;
     s.engine = r.engine; s.highEnd = r.highEnd; s.amount = r.amount;
+    // 1.1.1 (engine 2): TAPE's drive is solved on the static curve, then ANALOG runs at that drive. The hysteresis
+    // loop breathes with the level, which the added-energy measure counts as distortion, so with ANALOG on AUTO
+    // stopped ~7 dB early (Sam's TAPE 67 %: drive +0.2 dB, WHAT IT ADDS empty, "HG-2 is fatter").
+    const bool solveStatic = r.engine >= 2 && r.tone == tape && r.analog && L.source != sub;   // a sub stays clean (its rule)
+    if (solveStatic) s.analog = false;
 
     const size_t settle = (size_t) (0.05 * fs);
     auto sl = s; sl.probeScale = 1.0e-3f;
@@ -424,6 +429,7 @@ Learned solve (const std::vector<float>& x, int ch, double fs, const SolveReques
     }
     float cl = 0.0f;
     s.driveDb = drive;
+    if (solveStatic) s.analog = true;   // report what you actually hear
     const auto y = renderWet (m, fs, s);
     L.addedDb = addedFrom (y, lin, settle, &cl, &m);
     L.crestLossDb = cl;

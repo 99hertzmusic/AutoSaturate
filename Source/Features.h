@@ -62,7 +62,11 @@ inline constexpr int currentEngine = 2;   // new instances; sessions saved by 1.
 // Measured: HG-2 default adds about what our default adds (-36 vs -38 dB on a mix); what makes it obvious is density
 // (crest -0.6 dB) and a broad presence lift (+0.7 dB 2-12 kHz). So above the default AMOUNT, engine 2 now grows the
 // character (tone EQ + density) and lets the distortion rise only to a driven-but-musical -24 dB, not the old -12.
-inline constexpr float maxAddedDb2 = -24.0f;
+// 1.1.1 retune (Sam, 4 Dec, A/B vs his HG-2 with saturation IN + AIR on): "HG-2 is still better, louder, fatter and
+// brighter". Measured: HG-2 IN on adds -15..-20 dB on a mix (most of it 120 Hz-1 kHz), our 67 % added -29. The
+// HG-2 reference above was IN off. So AMOUNT now rises fast above the default (square-root curve) to -16 at the top:
+// 67 % lands about where HG-2 IN on sits. The default stays the gentle IN-off match.
+inline constexpr float maxAddedDb2 = -16.0f;
 inline Target targetFor (int source, float amount, int engine = 2)
 {
     const auto d = defaultTarget[juce::jlimit (0, numSources - 1, source)];
@@ -70,9 +74,9 @@ inline Target targetFor (int source, float amount, int engine = 2)
     Target t;
     if (engine >= 2 && a > a0)
     {
-        t.addedDb = juce::jmin (maxAddedDb2, d.addedDb + 10.0f * (a - a0) / (1.0f - a0));
-        t.addedDb = juce::jmax (t.addedDb, d.addedDb);   // a source already near the cap keeps its default
-        t.crestDb = d.crestDb * (1.0f + 2.0f * (a - a0) / (1.0f - a0));
+        const float r = (a - a0) / (1.0f - a0);
+        t.addedDb = juce::jmax (d.addedDb, d.addedDb + (maxAddedDb2 - d.addedDb) * std::sqrt (r));
+        t.crestDb = d.crestDb * (1.0f + 4.0f * r);
         return t;
     }
     if (a <= a0) t.addedDb = d.addedDb - 30.0f * (1.0f - a / a0);

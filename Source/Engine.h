@@ -56,7 +56,7 @@ inline double tubeStage2Drive (float amount)
     const double a = juce::jlimit (0.0f, 1.0f, amount), a0 = 0.35;
     if (a <= a0) return 1.2 + 8.0 * std::pow (a, 1.25);
     // 1.1.1: above the default the power stage is pushed more gently (the top was all pentode crunch)
-    return 1.2 + 8.0 * std::pow (a0, 1.25) + 3.0 * (a - a0) / (1.0 - a0);
+    return 1.2 + 8.0 * std::pow (a0, 1.25) + 7.0 * (a - a0) / (1.0 - a0);   // retune: 3 -> 7 (HG-2 IN on: H3 ~ H2)
 }
 inline float tubeStage1Scale = 0.5f;
 // 1.1.1 (Sam: "HG-2 is clearer in the hi / hi-mids"): the power stage is hit 40 % less hard and keeps more even
@@ -472,7 +472,7 @@ private:
             switch (s.tone)
             {
                 case tape:        q[0] = Biquad::peak (fs, 55.0, 1.0, 1.1 * d); q[1] = Biquad::peak (fs, 130.0, 1.4, -0.5 * d);
-                                  q[2] = Biquad::highShelf (fs, 10000.0, 0.5 * d, 0.6);   // makes up most of the emphasis' HF squash
+                                  q[2] = Biquad::highShelf (fs, 3000.0, 0.9 * d, 0.5);   // retune: 10 k +0.5d -> 3 k +0.9d (driven tape came out 3 dB darker than HG-2 above 2 kHz)
                                   if (! s.highEnd) q[3] = Biquad::peak (fs, 5500.0, 0.6, 0.45 * d); break;   // 1.1.1: a little presence
                 // 1.1.1: + a broad presence lift from ~2.5 kHz (HG-2 default: +0.7 dB across 2-12 kHz), growing with AMOUNT
                 // HG-2 shape: a broad presence bump (2-12 kHz, most at 5-8 kHz) that's flat again by 15 kHz, not more air
@@ -519,7 +519,7 @@ private:
     int driftCount = 0, lastTone = -1; float lastEq = -1.0f;
     juce::Random rng { 12345 };
     float dEnv = 0.0f, dRef = 0.0f, dAtk = 0.0f, dRel = 0.0f, dRefK = 0.0f;
-    static constexpr double hiGuardDb = 8.0;
+    static constexpr double hiGuardDb = 4.0;   // retune: 8 -> 4 (HG-2 IN on adds -20 dB up top, 8 dB left it dull)
     Biquad emPre[2], emPost[2]; bool lastHiGuard = false;
 };
 } // namespace asat

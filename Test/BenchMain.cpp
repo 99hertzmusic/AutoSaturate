@@ -1,3 +1,4 @@
+#include <cstdlib>
 // AutoSaturate DSP bench (fast iteration on the models + the LEARN solver; not shipped).
 //   AutoSaturateBench learn <wav>...          source type, chosen drive, added energy, crest loss, match, per tone
 //   AutoSaturateBench harm                    harmonics per tone vs level (sine 100 Hz / 1 kHz), static + analog
@@ -118,7 +119,7 @@ int main (int argc, char** argv)
             for (int an = 0; an < 2; ++an)
                 for (int t = 0; t < numTones; ++t)
                 {
-                    SolveRequest r; r.tone = t; r.analog = an; r.amount = defaultAmount / 100.0f; r.os = autoOversampling (t, fs, an);
+                    SolveRequest r; r.tone = t; r.analog = an; r.amount = (std::getenv ("AMT") ? (float) std::atof (std::getenv ("AMT")) : defaultAmount) / 100.0f; r.os = autoOversampling (t, fs, an);   // env AMT = AMOUNT %
                     const double t0 = juce::Time::getMillisecondCounterHiRes();
                     auto L = solve (cap, 2, fs, r);
                     const double ms = juce::Time::getMillisecondCounterHiRes() - t0;

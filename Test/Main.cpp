@@ -440,7 +440,8 @@ static void aliasingAndLatencyTests()
         return 10 * std::log10 (al / (h1 + 1e-30) + 1e-20);
     };
     // 1.1.1: the high guard eases the top into the circuit by 8 dB, so the 9.5 kHz test tone is pushed 8 dB more
-    const double off = aliasDb (1, asat::clip, 17.0f), x2 = aliasDb (2, asat::clip, 17.0f), x4 = aliasDb (3, asat::clip, 17.0f);
+    // 1.1.1 retune: the high guard is 4 dB (was 8), so 13 dB drive puts the same 9.5 kHz level into the circuit as 17 did
+    const double off = aliasDb (1, asat::clip, 13.0f), x2 = aliasDb (2, asat::clip, 13.0f), x4 = aliasDb (3, asat::clip, 13.0f);
     {
         // analog TAPE on AUTO (4x): the hysteresis spreads the most harmonics
         auto p = makeProc (hz::LicenceInfo::pro);
@@ -576,8 +577,8 @@ static void autoTests (const juce::File& srcDir)
             mono = mono && r.added > prev - 0.5; prev = r.added;
         }
         check (mono, "AMOUNT up = more harmonics, every step");
-        // 1.1.1 (Sam: "the top just smashes it into distortion"): driven, but capped near -24 dB, not the old -12..-17
-        check (prev > -31.0 && prev < -21.0, "the top of AMOUNT is driven but not smashed (" + f1 (prev) + " dB added, want -31..-21)");
+        // 1.1.1 retune (Sam, 4 Dec, vs HG-2 with saturation IN on, which adds -15..-20 dB): the top is capped at -16
+        check (prev > -24.0 && prev < -14.0, "the top of AMOUNT is driven like HG-2 IN on, not smashed (" + f1 (prev) + " dB added, want -24..-14)");
     }
 }
 
