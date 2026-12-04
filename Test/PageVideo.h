@@ -98,7 +98,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     const juce::Point<int> ledPt (893, 333), levelPt (796, 76);   // HEARD: <source> on the screen / the LED's LEVEL MATCHED
 
     // ── Story v2 (Sam, 4 Dec: "turn it down at first, it's not obvious what it's doing"; the TTS vocal is out):
-    //    mix with AMOUNT at 0 (clean) -> AUTO DRIVE learns -> AMOUNT slowly up to 90 % so you hear it grow -> ORIGINAL A/B
+    //    mix with AMOUNT at 0 (clean) -> AUTO DRIVE learns -> AMOUNT slowly up to 70 % so you hear it grow -> ORIGINAL A/B
     //    at that strong setting (same level) -> TUBE -> HIGH END -> a drum loop and a bass, LEARN each time.
     //    Changes land on the mix's bar lines (130 BPM).
     const double bpm = 130.0, bar = 4.0 * 60.0 / bpm, td = 0.6;
@@ -107,7 +107,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     juce::String playing;
     auto play = [&] (int s) { cur = s; pos = 0; playing = srcs[s].shown; };
     auto click = [] (juce::Button* b) { if (b != nullptr && b->onClick) b->onClick(); };
-    const float amountFrom = 0.0f, amountTo = 90.0f;
+    const float amountFrom = 0.0f, amountTo = 70.0f;   // 4 Dec retune: 70 % ~ HG-2 with IN on (Sam liked 67 %); 90 % is now heavier
     const double dragAt = B (4.0), dragLen = 3.0 * bar;
     const float dragPx = 120.0f;
     setParam (*p, "amount", amountFrom);
@@ -118,7 +118,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     ev.push_back ({ td + 1.0, nullptr, [&] { return centreOf (learnB); }, false, nullptr, "AUTO DRIVE listens to it first." });
     ev.push_back ({ B (2.6), nullptr, [&] { return centreOf (amountDial); }, false, nullptr, "AMOUNT is at 0. This is the plain mix." });
     ev.push_back ({ dragAt, nullptr, [&] { return centreOf (amountDial); }, true, nullptr, "Now turn AMOUNT up. Listen to it get thicker." });
-    ev.push_back ({ B (7.0) + 0.2, nullptr, nullptr, false, nullptr, "90 %. Warm, thick, and no louder." });
+    ev.push_back ({ B (7.0) + 0.2, nullptr, nullptr, false, nullptr, "70 %. Thicker, more detail, and no louder." });
     ev.push_back ({ B (8.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "ORIGINAL: without it. Thinner." });
     ev.push_back ({ B (9.0) - 0.02, [&] { setParam (*p, "original", 0.0f); }, [&] { return centreOf (origB); }, true, origB, "With it. Same level, only the sound changes." });
     ev.push_back ({ B (10.0) - 0.02, [&] { setParam (*p, "original", 1.0f); }, [&] { return centreOf (origB); }, true, origB, "Without..." });
