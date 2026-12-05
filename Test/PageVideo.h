@@ -8,6 +8,8 @@
 // The licence is the full version with no email set, so nothing personal is on screen.
 #pragma once
 #include "BinaryData.h"
+#include <map>
+#include <set>
 
 namespace pagevid
 {
@@ -56,12 +58,16 @@ namespace pagevid
     };
 }
 
-static void pageVideo (const juce::File& dir, const juce::File& srcDir)
+// p3d (5 Dec 2026): the same take for the Blender 3D promo, as AutoDrumsTest promo3d does it: clean faceplate frames at 3x
+// (cursor + click rings painted on, no caption, no PLAYING line), about 3.4 s more after the bass for the end card, and
+// layout.json (raised parts with the spans they're on screen, clicks, captions) for the 3D buttons and knobs.
+static void pageVideo (const juce::File& dir, const juce::File& srcDir, bool p3d = false)
 {
     using namespace pagevid;
-    std::printf ("\n== page video (1920x1080) ==\n");
+    std::printf (p3d ? "\n== promo3d take ==\n" : "\n== page video (1920x1080) ==\n");
     dir.createDirectory();
-    constexpr int VW = 1920, VH = 1080, fps = 30;
+    int VW = 1920, VH = 1080;
+    constexpr int fps = 30;
     const double sr = SR;
     const int spf = (int) std::lround (sr / fps);
     const juce::Colour accent (0xffe8743b), silk (0xffe4e5e7);
@@ -109,7 +115,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     auto click = [] (juce::Button* b) { if (b != nullptr && b->onClick) b->onClick(); };
     const float amountFrom = 0.0f, amountTo = 70.0f;   // 4 Dec retune: 70 % ~ HG-2 with IN on (Sam liked 67 %); 90 % is now heavier
     const double dragAt = B (4.0), dragLen = 3.0 * bar;
-    const float dragPx = 120.0f;
+    const float dragPx = p3d ? 120.0f * 3.0f / 1.46f : 120.0f;
     setParam (*p, "amount", amountFrom);
 
     std::vector<Ev> ev;
@@ -131,7 +137,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
     // The "it hears ..." captions land when LEARN has actually finished; the next source starts on the bar line after
     // the drums are learned + 2 s, and the video ends 4 s after the bass is learned.
     int waiting = -1;   // 1 = drums LEARN running, 2 = bass LEARN running
-    double endT = 70.0;
+    double endT = 70.0, stopAt = 66.0;
     auto sortRest = [&] (size_t from) { std::sort (ev.begin() + (long) from, ev.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; }); };
     ev.back().act = [&] { click (learnB); waiting = 1; };
     auto heard = [&] (double now, size_t nextIdx)
@@ -146,7 +152,8 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
         else
         {
             ev.push_back ({ now, nullptr, [&] { return ledPt; }, false, nullptr, "It hears a bass. Same level, more weight." });
-            endT = now + 4.0;
+            endT = now + (p3d ? 4.0 + 3.4 : 4.0);
+            stopAt = now + 4.0;
         }
         waiting = -1;
         sortRest (nextIdx);
@@ -155,15 +162,43 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
 
     auto mp4 = dir.getChildFile ("frames.mp4");
     mp4.deleteFile();
-    const juce::String cmd = "/opt/homebrew/bin/ffmpeg -loglevel error -y -f rawvideo -pix_fmt bgra -s 1920x1080 -r 30 -i - -c:v libx264 -crf 12 -preset medium -pix_fmt yuv420p \""
-                             + mp4.getFullPathName() + "\"";
+    if (p3d) { VW = ed->getWidth() * 3; VH = ed->getHeight() * 3; }
+    const juce::String cmd = "/opt/homebrew/bin/ffmpeg -loglevel error -y -f rawvideo -pix_fmt bgra -s " + juce::String (VW) + "x" + juce::String (VH)
+                             + " -r 30 -i - -c:v libx264 -crf " + (p3d ? "10" : "12") + " -preset medium -pix_fmt yuv420p \"" + mp4.getFullPathName() + "\"";
     FILE* pipe = popen (cmd.toRawUTF8(), "w");
     const int maxFrames = 70 * fps;
     Buf all (2, maxFrames * spf), dryAll (2, maxFrames * spf);
     all.clear(); dryAll.clear();
-    const float sc = 1.46f;   // 1040x660 -> 1518x964 (the same frame as the AutoChop / AutoDrums videos)
+    const float sc = p3d ? 3.0f : 1.46f;   // 1040x660 -> 1518x964 (the same frame as the AutoChop / AutoDrums videos)
     const int ew = juce::roundToInt (ed->getWidth() * sc), eh = juce::roundToInt (ed->getHeight() * sc);
-    const int ex = (VW - ew) / 2, ey = 22;
+    const int ex = p3d ? 0 : (VW - ew) / 2, ey = p3d ? 0 : 22;
+    struct PartSeen { juce::String kind, name; juce::Rectangle<int> rect; double from = -1.0; juce::Array<juce::var> spans; };
+    std::map<juce::String, PartSeen> partSeen;   // p3d: every raised part (button, knob) and when it's on screen
+    auto sampleParts = [&] (double t)
+    {
+        std::set<juce::String> now;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            for (auto* ch : c.getChildren())
+            {
+                if (! ch->isVisible()) continue;
+                const auto r = ed->getLocalArea (ch->getParentComponent(), ch->getBounds());
+                juce::String kind, name;
+                if (auto* b = dynamic_cast<juce::Button*> (ch); b != nullptr && r.getWidth() >= 16 && r.getHeight() >= 16)
+                { kind = b->getProperties().contains ("pill") ? "pill" : "button"; name = b->getButtonText(); }
+                else if (auto* sl = dynamic_cast<juce::Slider*> (ch); sl != nullptr && sl->isRotary()) { kind = "knob"; name = sl->getName(); }
+                else { walk (*ch); continue; }
+                const auto key = kind + "|" + name + "|" + r.toString();
+                now.insert (key);
+                auto& pv = partSeen[key];
+                if (pv.kind.isEmpty()) { pv.kind = kind; pv.name = name; pv.rect = r; }
+                if (pv.from < 0.0) pv.from = t;
+            }
+        };
+        walk (*ed);
+        for (auto& [key, pv] : partSeen)
+            if (pv.from >= 0.0 && now.count (key) == 0) { pv.spans.add (juce::var (juce::Array<juce::var> { pv.from, t })); pv.from = -1.0; }
+    };
     auto toFrame = [&] (juce::Point<int> e) { return juce::Point<float> (ex + e.x * sc, ey + e.y * sc); };
     juce::Image frame (juce::Image::ARGB, VW, VH, true);
     size_t next = 0;
@@ -245,6 +280,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
         }
         ed->timerCallback();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+        if (p3d) sampleParts (t0);
         {
             juce::Graphics g (frame);
             g.fillAll (juce::Colour (0xff0e0f11));
@@ -252,10 +288,10 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
             const juce::Rectangle<int> capArea (0, ey + eh + 8, VW, VH - (ey + eh + 8) - 6);
             const float k = juce::jlimit (0.0f, 1.0f, (float) ((t0 - captionAt) / 0.25));
             g.setFont (font (36.0f));
-            if (k < 1.0f && prevCaption.isNotEmpty()) { g.setColour (silk.withAlpha (1.0f - k)); g.drawText (prevCaption, capArea, juce::Justification::centred); }
-            g.setColour (silk.withAlpha (k));
+            if (! p3d && k < 1.0f && prevCaption.isNotEmpty()) { g.setColour (silk.withAlpha (1.0f - k)); g.drawText (prevCaption, capArea, juce::Justification::centred); }
+            g.setColour (silk.withAlpha (p3d ? 0.0f : k));
             g.drawText (caption, capArea, juce::Justification::centred);
-            if (playing.isNotEmpty())   // what's playing through it, small, under the left edge of the plugin
+            if (playing.isNotEmpty() && ! p3d)   // what's playing through it, small, under the left edge of the plugin
             {
                 g.setFont (font (22.0f));
                 g.setColour (accent.withAlpha (0.85f));
@@ -265,6 +301,7 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
             }
             float pressAmt, ring;
             const auto cp = cursorAt (t0, pressAmt, ring);
+            if (p3d) g.addTransform (juce::AffineTransform::scale (sc / 1.46f, sc / 1.46f, cp.x, cp.y));   // cursor sized for the 3x faceplate
             drawCursor (g, cp, pressAmt, accent, ring);
         }
         juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
@@ -294,6 +331,35 @@ static void pageVideo (const juce::File& dir, const juce::File& srcDir)
         juce::WavAudioFormat fmt;
         auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32));
         if (w) w->writeFromAudioSampleBuffer (dryAll, 0, all.getNumSamples());
+    }
+    if (p3d)
+    {   // layout.json for Blender: editor px (1x), times in seconds from the take's start
+        auto rectVar = [] (juce::Rectangle<int> r) { juce::Array<juce::var> a { r.getX(), r.getY(), r.getWidth(), r.getHeight() }; return juce::var (a); };
+        juce::Array<juce::var> parts, clicks, caps;
+        for (auto& [key, pv] : partSeen)
+        {
+            if (pv.from >= 0.0) pv.spans.add (juce::var (juce::Array<juce::var> { pv.from, seconds }));
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty ("kind", pv.kind); o->setProperty ("name", pv.name); o->setProperty ("rect", rectVar (pv.rect)); o->setProperty ("vis", pv.spans);
+            parts.add (juce::var (o.get()));
+        }
+        for (auto& e : ev)
+        {
+            if (e.at && e.click)
+            {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject(); auto pt = e.at();
+                o->setProperty ("t", e.t); o->setProperty ("x", pt.x); o->setProperty ("y", pt.y);
+                if (e.t == dragAt) o->setProperty ("dur", dragLen);
+                clicks.add (juce::var (o.get()));
+            }
+            if (e.caption.isNotEmpty()) { juce::DynamicObject::Ptr o = new juce::DynamicObject(); o->setProperty ("t", e.t); o->setProperty ("text", e.caption); caps.add (juce::var (o.get())); }
+        }
+        juce::DynamicObject::Ptr Lj = new juce::DynamicObject();
+        Lj->setProperty ("editor", juce::Array<juce::var> { ed->getWidth(), ed->getHeight() });
+        Lj->setProperty ("scale", sc); Lj->setProperty ("fps", fps); Lj->setProperty ("seconds", seconds); Lj->setProperty ("bpm", bpm);
+        Lj->setProperty ("bar", bar); Lj->setProperty ("stopAt", stopAt);
+        Lj->setProperty ("parts", parts); Lj->setProperty ("clicks", clicks); Lj->setProperty ("captions", caps);
+        dir.getChildFile ("layout.json").replaceWithText (juce::JSON::toString (juce::var (Lj.get())));
     }
     const auto L = p->getLearned();
     timeline << "sources: mix / drums / bass; last LEARN heard " << (L.valid ? asat::sourceName (L.source) : "-") << "\n";

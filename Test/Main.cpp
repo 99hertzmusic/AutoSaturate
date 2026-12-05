@@ -2,6 +2,7 @@
 //   AutoSaturateTest <outdir>          every test; UI snapshots go to <outdir>
 //   AutoSaturateTest ui <outdir>       UI snapshots only
 //   AutoSaturateTest demo <outdir> <srcdir>  the 1920x1080 sales-page video (Test/PageVideo.h)
+//   AutoSaturateTest promo3d <outdir> <srcdir>  the same take as 3x faceplate frames + layout.json for the Blender 3D promo
 //   AutoSaturateTest licstatus         what this computer's saved licence unlocks (read-only)
 // Real sources: set AUTOSAT_SOURCES to a folder with "1 drums.wav" ... "8 quiet intro then drop.wav" (the benchmark
 // set; Splice / pack audio, never committed). Without it the AUTO tests run on synthetic stand-ins only.
@@ -1232,6 +1233,8 @@ int main (int argc, char** argv)
     const juce::String mode = argc > 1 ? juce::String (argv[1]) : juce::String();
     const juce::File srcDir (hztest::env ("AUTOSAT_SOURCES").isNotEmpty() ? hztest::env ("AUTOSAT_SOURCES") : juce::String ("/nonexistent"));
     if (mode == "demo" && argc > 3) { pageVideo (juce::File (juce::String (argv[2])), juce::File (juce::String (argv[3]))); return failures == 0 ? 0 : 1; }
+    // the same take as faceplate frames for the 3D promo (Blender):  AutoSaturateTest promo3d <outdir> <sources dir>
+    if (mode == "promo3d" && argc > 3) { pageVideo (juce::File (juce::String (argv[2])), juce::File (juce::String (argv[3])), true); return failures == 0 ? 0 : 1; }
     if (mode == "guide" && argc > 2) { guideShots (juce::File (juce::String (argv[2]))); return 0; }
     if (mode == "ui" && argc > 2) { const juce::File d { juce::String (argv[2]) }; d.createDirectory(); snapshots (d, srcDir); return 0; }
     if (mode == "hostsim" && argc > 4)
