@@ -1096,6 +1096,89 @@ static void editorTests()
     check (! price && findButton (*ed, "UPGRADE") != nullptr, "the licence button reads UPGRADE, no prices");
 }
 
+// LEARN pressed again (Sam, 8 Dec 2026: "you can't press learn again"): with the real background worker (like a host),
+// a second, third LEARN must listen again and finish, whether pressed while playing, while following, or mid-listen.
+static void relearnTests()
+{
+    std::printf ("\n== LEARN again ==\n");
+    Buf src (2, (int) (SR * 2.0));
+    for (int i = 0; i < src.getNumSamples(); ++i)
+    {
+        const float v = 0.3f * std::sin (2.0f * juce::MathConstants<float>::pi * 110.0f * (float) i / (float) SR)
+                      + 0.1f * std::sin (2.0f * juce::MathConstants<float>::pi * 880.0f * (float) i / (float) SR);
+        src.setSample (0, i, v); src.setSample (1, i, v);
+    }
+    auto p = std::make_unique<APP>();
+    p->licenceWatcher.reset(); setLicence (*p, hz::LicenceInfo::none);
+    p->setRateAndBufferSizeDetails (SR, BS); p->prepareToPlay (SR, BS);
+    juce::MidiBuffer m; Buf blk (2, BS); int pos = 0;
+    auto play = [&] (double seconds, std::function<bool()> until = nullptr)
+    {
+        const int blocks = (int) (seconds * SR / BS);
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < BS; ++i) blk.setSample (c, i, src.getSample (c, (pos + i) % src.getNumSamples()));
+            pos += BS;
+            p->processBlock (blk, m);
+            juce::Thread::sleep (1);   // ~10x faster than real time, the worker keeps up
+            if (until && until()) return true;
+        }
+        return false;
+    };
+    const auto following = [&] { return p->getPhase() == AutoSaturateAudioProcessor::following; };
+    check (play (20.0, following), "first LEARN finishes");
+    for (int round = 1; round <= 3; ++round)
+    {
+        play (round == 2 ? 9.0 : 0.5);   // round 2: pressed after follow windows have run
+        const int v0 = p->learnedVersion();
+        p->requestLearn();
+        check (p->getPhase() == AutoSaturateAudioProcessor::capturing, "LEARN again (" + juce::String (round) + "): it starts listening");
+        const bool done = play (20.0, [&] { return following() && p->learnedVersion() != v0; });
+        check (done, "LEARN again (" + juce::String (round) + "): it listens and picks a drive (phase " + juce::String (p->getPhase()) + ", progress " + juce::String (p->getLearnProgress(), 2) + ")");
+    }
+    // pressed twice quickly, mid-listen
+    p->requestLearn(); play (0.5); p->requestLearn();
+    check (play (20.0, following), "LEARN pressed twice mid-listen still finishes");
+    // pressed while the host is stopped (silence), then play
+    p->requestLearn();
+    Buf silent (2, BS); silent.clear();
+    for (int b = 0; b < 200; ++b) { silent.clear(); p->processBlock (silent, m); }
+    check (p->getPhase() == AutoSaturateAudioProcessor::capturing && ! p->hasHeardSignal(), "LEARN while stopped waits for play");
+    check (play (20.0, following), "...and finishes once it plays");
+
+    // The LEARN key on screen: whatever is under its centre must be the key itself, in every state of the window.
+    for (int lic : { (int) hz::LicenceInfo::none, (int) hz::LicenceInfo::trial, (int) hz::LicenceInfo::pro })
+    {
+        setLicence (*p, lic);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setVisible (true); hztest::pump (300);
+        auto* lb = findButton (*ed, "LEARN");
+        check (lb != nullptr, "LEARN key found");
+        if (lb == nullptr) continue;
+        auto hit = [&] (const char* when)
+        {
+            const auto c = lb->getBounds().getCentre();
+            auto* at = ed->getComponentAt (c);
+            juce::String what = at == nullptr ? "nothing" : at == lb ? "LEARN" : (dynamic_cast<juce::Button*> (at) ? "button " + static_cast<juce::Button*> (at)->getButtonText() : juce::String (typeid (*at).name()));
+            check (at == lb && lb->isEnabled() && lb->isVisible(), juce::String ("LEARN key clickable ") + when + " (licence " + juce::String (lic) + "): under the pointer is " + what);
+        };
+        hit ("at open");
+        lb->triggerClick(); hztest::pump (200); hit ("after one press");
+        play (20.0, following); hztest::pump (200); hit ("after it learned");
+        lb->triggerClick(); hztest::pump (200);
+        check (p->getPhase() == AutoSaturateAudioProcessor::capturing, "second press of the LEARN key starts listening");
+        play (20.0, following); hztest::pump (200); hit ("after the second learn");
+        if (lic == (int) hz::LicenceInfo::pro)
+        {
+            setParam (*p, "driveAuto", 0.0f); setParam (*p, "drive", 6.0f); hztest::pump (100);
+            check (p->resolve().manualDrive, "DRIVE set by hand (AUTO off)");
+            lb->triggerClick(); hztest::pump (200);
+            check (! p->resolve().manualDrive && p->getPhase() == AutoSaturateAudioProcessor::capturing, "LEARN with DRIVE by hand: AUTO back on, listening");
+            check (play (20.0, following), "...and it learns");
+        }
+    }
+}
+
 // ── 11. UI snapshots ─────────────────────────────────────────────────────────
 static void snapshots (const juce::File& outDir, const juce::File& srcDir)
 {
@@ -1285,6 +1368,7 @@ int main (int argc, char** argv)
     if (want ("gate"))   gateTests();
     if (want ("alloc"))  allocationTests();
     if (want ("editor")) editorTests();
+    if (want ("relearn")) relearnTests();
     if (want ("ui"))     snapshots (outDir, srcDir);
 
     std::printf ("\n== Licence keys ==\n");

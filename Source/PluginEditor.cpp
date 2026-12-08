@@ -950,8 +950,16 @@ AutoSaturateAudioProcessorEditor::AutoSaturateAudioProcessorEditor (AutoSaturate
     laf.reset (new HardwareLookAndFeel());
     setLookAndFeel (laf.get());
 
-    learnButton.setTooltip ("Listen again: press, then play. AutoSaturate hears about 3 seconds and picks the drive for this sound. After that it keeps following the sound, slowly.");
-    learnButton.onClick = [this] { proc.requestLearn(); };
+    learnButton.setTooltip ("Listen again: press, then play. AutoSaturate hears about 3 seconds and picks the drive for this sound. After that it keeps following the sound, slowly. With DRIVE set by hand, LEARN switches AUTO back on.");
+    learnButton.onClick = [this]
+    {
+        // 1.1.2 (Sam, 8 Dec: "you can't press learn again"): with DRIVE set by hand, LEARN did nothing you could see
+        // (the learned drive isn't used and the screen doesn't show listening). Now LEARN hands the drive back to AUTO.
+        if (proc.resolve().manualDrive)
+            if (auto* prm = proc.apvts.getParameter ("driveAuto"))
+            { prm->beginChangeGesture(); prm->setValueNotifyingHost (1.0f); prm->endChangeGesture(); }
+        proc.requestLearn();
+    };
     addAndMakeVisible (learnButton);
     addAndMakeVisible (display);
 
